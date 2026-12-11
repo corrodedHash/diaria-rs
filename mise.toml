@@ -4,8 +4,8 @@
 # Run `mise tasks` to list, `mise run <task>` to execute.
 
 [tools]
-uv = { version = "0.11.28", repository = "https://github.com/astral-sh/uv" }
-hk = { version = "1.51.0", repository = "https://github.com/jdx/hk" }
+uv = { version = "0.13.14", repository = "https://github.com/astral-sh/uv" }
+hk = { version = "2.16.0", repository = "https://github.com/jdx/hk" }
 
 [tasks.build]
 description = "Build the debug binary"

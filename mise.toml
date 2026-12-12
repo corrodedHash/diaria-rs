@@ -44,4 +44,15 @@ depends = ["fmt-check", "lint", "test"]
 description = "Verify formatting without modifying files"
 run = "cargo fmt --all -- --check"
 
+[tasks.renovate]
+description = "Preview updates against the remote repo (lookup only; needs RENOVATE_TOKEN)"
+run = '''
+repo="${RENOVATE_REPOSITORIES:-$(git remote get-url origin | sed -E 's#^(github:|git@github.com:|ssh://git@github.com/|https://github.com/)##; s#\.git$##')}"
+RENOVATE_X_IGNORE_RE2=true npx --yes renovate@45 --dry-run=lookup "$repo"
+'''
+
+[tasks.renovate-validate]
+description = "Validate renovate.json"
+run = "RENOVATE_X_IGNORE_RE2=true npx --yes --package=renovate@45 renovate-config-validator renovate.json"
+
 

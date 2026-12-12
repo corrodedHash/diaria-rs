@@ -4,7 +4,7 @@
 # Run `mise tasks` to list, `mise run <task>` to execute.
 
 [tools]
-uv = { version = "0.13.14", repository = "https://github.com/astral-sh/uv" }
+uv = "0.13.14"
 hk = "2.16.0"
 
 [tasks.build]

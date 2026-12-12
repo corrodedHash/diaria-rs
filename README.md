@@ -85,3 +85,23 @@ mise run check     # everything CI runs: fmt check + clippy + tests
 
 CI (`.github/workflows/ci.yml`) runs formatting, clippy, and tests on every
 push to `main` and every pull request.
+
+### Dependency updates
+
+[Renovate](https://docs.renovatebot.com) keeps dependencies up to date through
+`.github/workflows/renovate.yml`, using the policy in `renovate.json`. It runs
+every Monday, on demand, and when either file changes. It needs a
+`RENOVATE_TOKEN` repository secret: a classic PAT with the `repo` (or
+`public_repo` for a public repository) and `workflow` scopes. `GITHUB_TOKEN`
+does not work, because pull requests it opens do not trigger CI.
+
+Preview what Renovate would do without creating branches or pull requests:
+
+```sh
+export RENOVATE_TOKEN=...   # a read-only token is enough for this
+mise run renovate           # lookup run against this repository
+mise run renovate-validate  # validate renovate.json only
+```
+
+The lookup run reads `renovate.json` from the default branch, so push config
+changes before previewing them. It uses `npx` and needs Node.js 24 or newer.

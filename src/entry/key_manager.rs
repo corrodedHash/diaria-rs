@@ -1,12 +1,10 @@
 use crate::{
     crypto::{PrivateKeyError, decrypt_private_key},
     entry::{
-        PrivateKeys, PublicKey,
-        repository::DiariaMetaRepository,
-        version01::{self, SymmetricKey},
+        PrivateKeys, PublicKey, SymmetricKey, repository::DiariaMetaRepository, version01,
         version02,
     },
-    manifest::{Manifest, ManifestError},
+    manifest::{Manifest, ManifestError, VaultVersion},
     util::password::PasswordService,
 };
 use thiserror::Error;
@@ -15,18 +13,15 @@ use zeroize::Zeroizing;
 /// Errors surfaced while loading key material from the vault.
 #[derive(Debug, Error)]
 pub enum KeyError {
-    /// The private key could not be decrypted — almost always a wrong password.
-    #[error("failed to decrypt the private key (wrong password?)")]
-    Decryption,
+    /// The private key could not be decrypted or parsed.
+    #[error(transparent)]
+    PrivateKey(#[from] PrivateKeyError),
     /// A key file could not be read from the vault.
     #[error("failed to read key material from the vault")]
     Io,
     /// Key data has an unexpected format or length.
     #[error("invalid key data")]
     InvalidKeyData,
-    /// The AEAD cipher could not be initialised (should not happen).
-    #[error("failed to initialise cipher")]
-    CipherInit,
     /// The manifest could not be read or names an unsupported version.
     #[error(transparent)]
     Manifest(#[from] ManifestError),
@@ -42,19 +37,9 @@ impl FsKeyManager {
         Self { repo, password }
     }
 
-    fn decrypt_key(password: &str, raw: &[u8]) -> Result<Zeroizing<Vec<u8>>, KeyError> {
-        decrypt_private_key(password, raw).map_err(|e| match e {
-            PrivateKeyError::Decryption => KeyError::Decryption,
-            PrivateKeyError::CipherInit => KeyError::CipherInit,
-        })
-    }
-
     fn load_v1_private_key(password: &str, raw: &[u8]) -> Result<Zeroizing<[u8; 56]>, KeyError> {
-        let decrypted = Self::decrypt_key(password, raw)?;
-        let mut private_key = Zeroizing::new([0u8; 56]);
-        let slice = decrypted.get(..56).ok_or(KeyError::InvalidKeyData)?;
-        private_key.copy_from_slice(slice);
-        Ok(private_key)
+        let decrypted = decrypt_private_key(password, raw)?;
+        version01::parse_private_key(&decrypted).ok_or(KeyError::InvalidKeyData)
     }
 }
 
@@ -69,7 +54,7 @@ pub trait DiariaKeyManager {
     /// vault and [`ManifestError::UnknownVersion`] for one written by a newer
     /// binary, so callers can refuse to operate on a format they don't fully
     /// understand.
-    fn load_manifest_version(&self) -> Result<u32, ManifestError>;
+    fn load_manifest_version(&self) -> Result<VaultVersion, ManifestError>;
 }
 
 impl DiariaKeyManager for FsKeyManager {
@@ -86,23 +71,22 @@ impl DiariaKeyManager for FsKeyManager {
 
     fn load_public_key(&self) -> Result<PublicKey, KeyError> {
         match self.load_manifest_version()? {
-            v if v == u32::from(version01::VERSION) => {
+            VaultVersion::V1 => {
                 let key_bytes = self.repo.fetch_public_key_raw().map_err(|_| KeyError::Io)?;
                 let key =
-                    x448::PublicKey::from_bytes(&key_bytes).ok_or(KeyError::InvalidKeyData)?;
+                    version01::parse_public_key(&key_bytes).ok_or(KeyError::InvalidKeyData)?;
                 Ok(PublicKey::V1(key))
             }
-            v if v == u32::from(version02::VERSION) => {
+            VaultVersion::V2 => {
                 let key_bytes = self.repo.fetch_public_key_raw().map_err(|_| KeyError::Io)?;
                 let key = version02::parse_public_key(&key_bytes)
                     .map_err(|_| KeyError::InvalidKeyData)?;
                 Ok(PublicKey::V2(Box::new(key)))
             }
-            _ => Err(KeyError::InvalidKeyData),
         }
     }
 
-    fn load_manifest_version(&self) -> Result<u32, ManifestError> {
+    fn load_manifest_version(&self) -> Result<VaultVersion, ManifestError> {
         let raw = self
             .repo
             .fetch_manifest_raw()
@@ -114,23 +98,20 @@ impl DiariaKeyManager for FsKeyManager {
     fn load_private_keys(&self) -> Result<PrivateKeys, KeyError> {
         let password = self.password.get_password();
         match self.load_manifest_version()? {
-            v if v == u32::from(version01::VERSION) => {
+            VaultVersion::V1 => {
                 let raw = self
                     .repo
                     .fetch_private_key_raw()
                     .map_err(|_| KeyError::Io)?;
                 let key = Self::load_v1_private_key(password.as_str(), &raw)?;
-                Ok(PrivateKeys {
-                    v1: Some(key),
-                    v2: None,
-                })
+                Ok(PrivateKeys::V1(key))
             }
-            v if v == u32::from(version02::VERSION) => {
+            VaultVersion::V2 => {
                 let raw = self
                     .repo
                     .fetch_private_key_raw()
                     .map_err(|_| KeyError::Io)?;
-                let decrypted = Self::decrypt_key(password.as_str(), &raw)?;
+                let decrypted = decrypt_private_key(password.as_str(), &raw)?;
                 let key = version02::parse_private_key(&decrypted)
                     .map_err(|_| KeyError::InvalidKeyData)?;
 
@@ -138,16 +119,18 @@ impl DiariaKeyManager for FsKeyManager {
                     .repo
                     .fetch_legacy_private_key_raw()
                     .map_err(|_| KeyError::Io)?;
-                let v1 = match legacy {
+                let legacy_v1 = match legacy {
                     Some(legacy_raw) => {
                         Some(Self::load_v1_private_key(password.as_str(), &legacy_raw)?)
                     }
                     None => None,
                 };
 
-                Ok(PrivateKeys { v1, v2: Some(key) })
+                Ok(PrivateKeys::V2 {
+                    v2: Box::new(key),
+                    legacy_v1,
+                })
             }
-            _ => Err(KeyError::InvalidKeyData),
         }
     }
 }

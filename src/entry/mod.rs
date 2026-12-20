@@ -1,11 +1,13 @@
 pub mod key_manager;
+pub mod payload;
 pub mod repository;
 
 pub mod version01;
 pub mod version02;
 
+pub use payload::SymmetricKey;
+
 use thiserror::Error;
-use version01::SymmetricKey;
 use x448::PublicKey as X448PublicKey;
 use zeroize::Zeroizing;
 
@@ -22,9 +24,36 @@ pub enum PublicKey {
 /// The decryption keys available to a vault. A migrated v2 vault carries the
 /// old v1 key alongside its v2 key so earlier entries remain readable.
 #[derive(Clone)]
-pub struct PrivateKeys {
-    pub v1: Option<Zeroizing<[u8; 56]>>,
-    pub v2: Option<version02::PrivateKey>,
+pub enum PrivateKeys {
+    V1(Zeroizing<[u8; 56]>),
+    V2 {
+        v2: Box<version02::PrivateKey>,
+        legacy_v1: Option<Zeroizing<[u8; 56]>>,
+    },
+}
+
+impl PrivateKeys {
+    const fn v1(&self) -> Option<&Zeroizing<[u8; 56]>> {
+        match self {
+            Self::V1(key) => Some(key),
+            Self::V2 { legacy_v1, .. } => legacy_v1.as_ref(),
+        }
+    }
+
+    fn v2(&self) -> Option<&version02::PrivateKey> {
+        match self {
+            Self::V1(_) => None,
+            Self::V2 { v2, .. } => Some(v2.as_ref()),
+        }
+    }
+}
+
+pub fn create_v2_key_material(password: &str) -> (Vec<u8>, Vec<u8>) {
+    let (private_key, public_key) = version02::generate_keypair();
+    let private_key_bytes = version02::serialize_private_key(&private_key);
+    let public_key_bytes = version02::serialize_public_key(&public_key);
+    let cipher_key = crate::crypto::encrypt_private_key(password, &private_key_bytes);
+    (cipher_key.serialize(), public_key_bytes)
 }
 
 /// Envelope-level errors: the framing around a versioned entry body. Errors
@@ -95,11 +124,11 @@ pub fn decode(
 
     match version {
         version01::VERSION => {
-            let key = private_keys.v1.as_ref().ok_or(EntryError::MissingKey(1))?;
+            let key = private_keys.v1().ok_or(EntryError::MissingKey(1))?;
             Ok(version01::decode_body(key, body, symmetric_key)?)
         }
         version02::VERSION => {
-            let key = private_keys.v2.as_ref().ok_or(EntryError::MissingKey(2))?;
+            let key = private_keys.v2().ok_or(EntryError::MissingKey(2))?;
             Ok(version02::decode_body(key, body, symmetric_key)?)
         }
         other => Err(EntryError::UnsupportedVersion(other)),
@@ -119,10 +148,7 @@ mod tests {
         let message = "Hello, this is a secret message!";
         let encoded =
             encode(&PublicKey::V1(public_key), message, &symmetric_key).expect("Encoding failed");
-        let keys = PrivateKeys {
-            v1: Some(Zeroizing::new(*private_key.as_bytes())),
-            v2: None,
-        };
+        let keys = PrivateKeys::V1(Zeroizing::new(*private_key.as_bytes()));
         let decoded = decode(&keys, &encoded, &symmetric_key).expect("Decoding failed");
         assert_eq!(message, decoded.as_str());
     }
@@ -138,9 +164,9 @@ mod tests {
             &symmetric_key,
         )
         .expect("Encoding failed");
-        let keys = PrivateKeys {
-            v1: None,
-            v2: Some(private_key),
+        let keys = PrivateKeys::V2 {
+            v2: Box::new(private_key),
+            legacy_v1: None,
         };
         let decoded = decode(&keys, &encoded, &symmetric_key).expect("Decoding failed");
         assert_eq!(message, decoded.as_str());
@@ -173,10 +199,7 @@ mod tests {
         let mut encoded =
             encode(&PublicKey::V1(public_key), "hi", &symmetric_key).expect("Encoding failed");
         encoded[0] = 0x00;
-        let keys = PrivateKeys {
-            v1: Some(Zeroizing::new(*private_key.as_bytes())),
-            v2: None,
-        };
+        let keys = PrivateKeys::V1(Zeroizing::new(*private_key.as_bytes()));
         let decoded = decode(&keys, &encoded, &symmetric_key);
         std::assert_matches!(decoded, Err(EntryError::InvalidMagicTag));
     }
@@ -188,10 +211,7 @@ mod tests {
         let mut encoded =
             encode(&PublicKey::V1(public_key), "hi", &symmetric_key).expect("Encoding failed");
         encoded[MAGIC_TAG.len()] = 0xFF;
-        let keys = PrivateKeys {
-            v1: Some(Zeroizing::new(*private_key.as_bytes())),
-            v2: None,
-        };
+        let keys = PrivateKeys::V1(Zeroizing::new(*private_key.as_bytes()));
         let decoded = decode(&keys, &encoded, &symmetric_key);
         std::assert_matches!(decoded, Err(EntryError::UnsupportedVersion(0xFF)));
     }
@@ -202,9 +222,20 @@ mod tests {
         let symmetric_key = [0u8; 32];
         let encoded = encode(&PublicKey::V2(Box::new(public_key)), "hi", &symmetric_key)
             .expect("Encoding failed");
-        let keys = PrivateKeys { v1: None, v2: None };
+        let keys = PrivateKeys::V1(Zeroizing::new([0u8; 56]));
         let decoded = decode(&keys, &encoded, &symmetric_key);
         std::assert_matches!(decoded, Err(EntryError::MissingKey(2)));
+
+        let (_, v1_public_key) = version01::generate_keypair();
+        let v1_encoded =
+            encode(&PublicKey::V1(v1_public_key), "old", &symmetric_key).expect("Encoding failed");
+        let (v2_private, _) = version02::generate_keypair();
+        let v2_only = PrivateKeys::V2 {
+            v2: Box::new(v2_private),
+            legacy_v1: None,
+        };
+        let decoded_v1 = decode(&v2_only, &v1_encoded, &symmetric_key);
+        std::assert_matches!(decoded_v1, Err(EntryError::MissingKey(1)));
     }
 
     #[test]
@@ -212,9 +243,9 @@ mod tests {
         let (v1_private, v1_public) = version01::generate_keypair();
         let (v2_private, v2_public) = version02::generate_keypair();
         let symmetric_key = [9u8; 32];
-        let keys = PrivateKeys {
-            v1: Some(Zeroizing::new(*v1_private.as_bytes())),
-            v2: Some(v2_private),
+        let keys = PrivateKeys::V2 {
+            v2: Box::new(v2_private),
+            legacy_v1: Some(Zeroizing::new(*v1_private.as_bytes())),
         };
 
         let v1_entry = encode(&PublicKey::V1(v1_public), "old", &symmetric_key).expect("encode v1");

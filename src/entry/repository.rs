@@ -1,10 +1,41 @@
+use std::io::{self, Write as _};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fs, path::Path};
 
 use chrono::{Local, TimeZone as _};
 use xdg::BaseDirectories;
 
 use crate::util::stdout_printer::UserOutput;
+
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "target path has no parent"))?;
+    let file_name = path.file_name().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "target path has no file name")
+    })?;
+    let counter = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut temp_name = std::ffi::OsString::from(".");
+    temp_name.push(file_name);
+    temp_name.push(format!(".{}.{}.tmp", std::process::id(), counter));
+    let temp_path = parent.join(temp_name);
+
+    let result = (|| {
+        let mut file = fs::File::create(&temp_path)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+        fs::rename(&temp_path, path)
+    })();
+
+    if let Err(error) = result {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
+    Ok(())
+}
 
 pub struct EntryMetadata {
     pub timestamp: chrono::DateTime<chrono::Local>,
@@ -53,6 +84,11 @@ impl DiariaFsRepository {
     pub fn new(output: Box<dyn UserOutput>) -> Self {
         Self { output }
     }
+
+    fn store_file(&self, name: &str, data: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+        write_atomic(&self.get_base_dir().join(name), data)?;
+        Ok(())
+    }
 }
 
 impl DiariaEntryRepository for DiariaFsRepository {
@@ -78,7 +114,7 @@ impl DiariaEntryRepository for DiariaFsRepository {
 
     fn store_entry(&self, name: &str, entry: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
         let entry_path = self.get_base_dir().join("entries").join(name);
-        std::fs::write(&entry_path, entry)?;
+        write_atomic(&entry_path, entry)?;
         Ok(())
     }
 
@@ -139,33 +175,27 @@ impl DiariaMetaRepository for DiariaFsRepository {
     }
 
     fn store_private_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-        std::fs::write(self.get_base_dir().join("key.key"), key)?;
-        Ok(())
+        self.store_file("key.key", key)
     }
 
     fn store_public_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-        std::fs::write(self.get_base_dir().join("key.pub"), key)?;
-        Ok(())
+        self.store_file("key.pub", key)
     }
 
     fn store_legacy_private_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-        std::fs::write(self.get_base_dir().join("key.v1.key"), key)?;
-        Ok(())
+        self.store_file("key.v1.key", key)
     }
 
     fn store_legacy_public_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-        std::fs::write(self.get_base_dir().join("key.v1.pub"), key)?;
-        Ok(())
+        self.store_file("key.v1.pub", key)
     }
 
     fn store_symmetric_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-        std::fs::write(self.get_base_dir().join("key.sym"), key)?;
-        Ok(())
+        self.store_file("key.sym", key)
     }
 
     fn store_manifest_raw(&self, manifest: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-        std::fs::write(self.get_base_dir().join("manifest.toml"), manifest)?;
-        Ok(())
+        self.store_file("manifest.toml", manifest)
     }
 
     fn fetch_private_key_raw(&self) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
@@ -202,5 +232,39 @@ impl DiariaMetaRepository for DiariaFsRepository {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(Box::new(e)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    #[test]
+    fn write_atomic_replaces_target_without_leaving_temp_files() {
+        let counter = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("diaria-atomic-{}-{counter}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create test dir");
+        let target = dir.join("manifest.toml");
+
+        write_atomic(&target, b"first").expect("first write");
+        write_atomic(&target, b"second").expect("second write");
+
+        assert_eq!(fs::read(&target).expect("read target"), b"second");
+        let entries: Vec<_> = fs::read_dir(&dir)
+            .expect("read test dir")
+            .filter_map(std::result::Result::ok)
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries.first().and_then(|name| name.to_str()),
+            Some("manifest.toml")
+        );
+
+        fs::remove_dir_all(&dir).expect("clean test dir");
     }
 }

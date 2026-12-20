@@ -1,7 +1,7 @@
 use std::fmt::Write;
 
 use crate::entry::repository::{DiariaEntryRepository, DiariaMetaRepository};
-use crate::manifest::{Manifest, ManifestError};
+use crate::manifest::{Manifest, ManifestError, VaultVersion};
 use crate::util::stdout_printer::UserOutput;
 
 pub struct Command {
@@ -31,31 +31,41 @@ impl Command {
         // means the vault is set up. Its parsed version is the vault format
         // version. Both are derived from a single read so the labels can't
         // drift apart.
-        let (vault_version, vault_setup) = match self.meta_repo.fetch_manifest_raw() {
-            Ok(None) => (
-                "unknown (no manifest)".to_string(),
-                "not initialized (no manifest)".to_string(),
-            ),
-            Ok(Some(bytes)) => match Manifest::parse(&bytes) {
-                Ok(manifest) => (manifest.version.to_string(), "initialized".to_string()),
-                Err(ManifestError::UnknownVersion(v)) => (
-                    format!("unknown (unsupported version {v})"),
-                    format!("not initialized (unsupported manifest version {v})"),
-                ),
-                Err(ManifestError::Malformed) => (
-                    "unknown (malformed manifest)".to_string(),
-                    "not initialized (malformed manifest)".to_string(),
-                ),
-                Err(ManifestError::LegacyUnversioned) => (
+        let (vault_version, vault_setup, needs_migration) =
+            match self.meta_repo.fetch_manifest_raw() {
+                Ok(None) => (
                     "unknown (no manifest)".to_string(),
                     "not initialized (no manifest)".to_string(),
+                    false,
                 ),
-            },
-            Err(_) => (
-                "unknown (cannot read manifest)".to_string(),
-                "not initialized (cannot read manifest)".to_string(),
-            ),
-        };
+                Ok(Some(bytes)) => match Manifest::parse(&bytes) {
+                    Ok(manifest) => (
+                        manifest.version.number().to_string(),
+                        "initialized".to_string(),
+                        manifest.version == VaultVersion::V1,
+                    ),
+                    Err(ManifestError::UnknownVersion(v)) => (
+                        format!("unknown (unsupported version {v})"),
+                        format!("not initialized (unsupported manifest version {v})"),
+                        false,
+                    ),
+                    Err(ManifestError::Malformed) => (
+                        "unknown (malformed manifest)".to_string(),
+                        "not initialized (malformed manifest)".to_string(),
+                        false,
+                    ),
+                    Err(ManifestError::LegacyUnversioned) => (
+                        "unknown (no manifest)".to_string(),
+                        "not initialized (no manifest)".to_string(),
+                        false,
+                    ),
+                },
+                Err(_) => (
+                    "unknown (cannot read manifest)".to_string(),
+                    "not initialized (cannot read manifest)".to_string(),
+                    false,
+                ),
+            };
 
         // Key presence is reported per-file; a failed read is treated as
         // missing so a half-initialized vault shows which material is absent.
@@ -85,7 +95,7 @@ impl Command {
         let _ = writeln!(report, "Entries: {}", entries_dir.display());
         let _ = writeln!(report, "Vault format version: {vault_version}");
         let _ = writeln!(report, "Setup: {vault_setup}");
-        if vault_version == "1" {
+        if needs_migration {
             let _ = writeln!(
                 report,
                 "Migration: run `diaria migrate` to upgrade to format version 2"

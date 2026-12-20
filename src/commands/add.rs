@@ -116,7 +116,7 @@ mod tests {
     use crate::entry::key_manager::MockDiariaKeyManager;
     use crate::entry::repository::MockDiariaEntryRepository;
     use crate::entry::version01::generate_keypair;
-    use crate::manifest::ManifestError;
+    use crate::manifest::{ManifestError, VaultVersion};
     use crate::util::dialogue_editor::MockDialogueEditor;
     use crate::util::file_loader::MockFileLoader;
     use crate::util::stdout_printer::MockUserOutput;
@@ -149,7 +149,7 @@ mod tests {
         let mut key_manager = MockDiariaKeyManager::new();
         key_manager
             .expect_load_manifest_version()
-            .returning(|| Ok(1));
+            .returning(|| Ok(VaultVersion::V1));
         // Keys are loaded *before* input, so they must be set up even for the
         // empty-entry path (which rejects after input is gathered).
         key_manager
@@ -220,7 +220,7 @@ mod tests {
         let mut key_manager = MockDiariaKeyManager::new();
         key_manager
             .expect_load_manifest_version()
-            .returning(|| Ok(1));
+            .returning(|| Ok(VaultVersion::V1));
         key_manager
             .expect_load_symmetric_key()
             .returning(|| Ok([0u8; 32]));

@@ -2,12 +2,11 @@ use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,
     aead::{Aead, Generate, KeyInit},
 };
-use std::io::Read;
 use thiserror::Error;
 use x448::{EphemeralSecret as X448PrivateKey, PublicKey as X448PublicKey, x448};
 use zeroize::Zeroizing;
 
-pub type SymmetricKey = [u8; 32];
+use super::payload::{self, SymmetricKey};
 
 /// The version byte this module reads and writes. The envelope framing (magic
 /// tag + version dispatch) lives in [`super`]; this module owns only the v1
@@ -32,12 +31,19 @@ pub enum EntryError {
     DecryptionFailed(chacha20poly1305::Error),
     #[error("Chacha20Poly1305 error: {0}")]
     Chacha20Poly1305(#[from] chacha20poly1305::Error),
-    #[error("IO error: {0}")]
-    Io(#[from] std::io::Error),
-    #[error("UTF-8 error: {0}")]
-    Utf8(#[from] std::string::FromUtf8Error),
+    #[error(transparent)]
+    Payload(#[from] payload::PayloadError),
     #[error("Chacha20Poly1305 key length mismatch: {0}")]
     ChachaKeylengthMismatch(#[from] sha2::digest::InvalidLength),
+}
+
+pub fn parse_private_key(bytes: &[u8]) -> Option<Zeroizing<[u8; 56]>> {
+    let key: [u8; 56] = bytes.try_into().ok()?;
+    Some(Zeroizing::new(key))
+}
+
+pub fn parse_public_key(bytes: &[u8]) -> Option<X448PublicKey> {
+    X448PublicKey::from_bytes(bytes)
 }
 
 pub fn generate_keypair() -> (X448PrivateKey, X448PublicKey) {
@@ -143,22 +149,6 @@ fn decrypt(
     Ok(plaintext)
 }
 
-fn compress(input: &[u8]) -> Result<Zeroizing<Vec<u8>>, EntryError> {
-    let compress_reader = brotli::CompressorReader::new(input, 4096, 11, 22);
-    let buf: Vec<u8> = std::io::BufReader::new(compress_reader)
-        .bytes()
-        .collect::<Result<Vec<u8>, _>>()
-        .map_err(EntryError::Io)?;
-    Ok(Zeroizing::new(buf))
-}
-
-fn decompress(compressed: &[u8]) -> Result<Zeroizing<Vec<u8>>, EntryError> {
-    let mut decoder = brotli::Decompressor::new(compressed, 4096);
-    let mut buf = Vec::new();
-    decoder.read_to_end(&mut buf).map_err(EntryError::Io)?;
-    Ok(Zeroizing::new(buf))
-}
-
 /// Encode an entry body (no envelope header — the caller in [`super`] prepends
 /// the magic tag and version byte).
 pub fn encode_body(
@@ -166,7 +156,7 @@ pub fn encode_body(
     plaintext: &str,
     symmetric_key: &SymmetricKey,
 ) -> Result<Vec<u8>, EntryError> {
-    let compressed = compress(plaintext.as_bytes())?;
+    let compressed = payload::encode(plaintext)?;
     encrypt(long_term_public, &compressed, symmetric_key)
 }
 
@@ -178,11 +168,7 @@ pub fn decode_body(
     symmetric_key: &SymmetricKey,
 ) -> Result<Zeroizing<String>, EntryError> {
     let plaintext = decrypt(long_term_private, body, symmetric_key)?;
-    let mut decompressed = decompress(&plaintext)?;
-    let raw = std::mem::take(&mut *decompressed);
-    Ok(Zeroizing::from(
-        String::from_utf8(raw).map_err(EntryError::Utf8)?,
-    ))
+    Ok(payload::decode(&plaintext)?)
 }
 
 #[cfg(test)]
@@ -205,12 +191,12 @@ mod tests {
 
     #[test]
     fn test_compress_decompress() {
-        let message = Vec::from(b"Hello, this is a secret message!");
+        let message = "Hello, this is a secret message!";
         #[allow(clippy::expect_used)]
-        let compressed = compress(&message).expect("Compression failed");
+        let compressed = payload::encode(message).expect("Compression failed");
         #[allow(clippy::expect_used)]
-        let decompressed = decompress(&compressed).expect("Decompression failed");
-        assert_eq!(message.as_slice(), decompressed.as_slice());
+        let decompressed = payload::decode(&compressed).expect("Decompression failed");
+        assert_eq!(message, decompressed.as_str());
     }
 
     #[test]

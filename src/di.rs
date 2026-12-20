@@ -1,5 +1,6 @@
 use crate::commands::{
-    CmdAdd, CmdDump, CmdInit, CmdLoad, CmdRead, CmdStats, CmdStatus, CmdSummarize, CmdSync,
+    CmdAdd, CmdDump, CmdInit, CmdLoad, CmdMigrate, CmdRead, CmdStats, CmdStatus, CmdSummarize,
+    CmdSync,
 };
 use crate::entry::key_manager::DiariaKeyManager;
 use crate::entry::repository::{DiariaEntryRepository, DiariaMetaRepository};
@@ -103,6 +104,10 @@ impl Di {
             Self::file_system(),
             Self::user_output(),
         )
+    }
+
+    pub fn migrate() -> CmdMigrate {
+        CmdMigrate::new(Self::meta_repo(), Self::password(), Self::user_output())
     }
 
     pub fn dump() -> CmdDump {

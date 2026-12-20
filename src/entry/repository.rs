@@ -24,11 +24,17 @@ pub trait DiariaMetaRepository {
 
     fn store_private_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
     fn store_public_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
+    fn store_legacy_private_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
+    fn store_legacy_public_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
     fn store_symmetric_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
     fn store_manifest_raw(&self, manifest: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
 
     fn fetch_private_key_raw(&self) -> Result<Vec<u8>, Box<dyn std::error::Error>>;
     fn fetch_public_key_raw(&self) -> Result<Vec<u8>, Box<dyn std::error::Error>>;
+    /// Read the preserved v1 (`key.v1.*`) private key of a migrated v2 vault,
+    /// or `None` when the vault has no legacy key.
+    fn fetch_legacy_private_key_raw(&self) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>>;
+    fn fetch_legacy_public_key_raw(&self) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>>;
     fn fetch_symmetric_key_raw(&self) -> Result<Vec<u8>, Box<dyn std::error::Error>>;
     /// Read the raw `manifest.toml` bytes, or `None` if the vault has no
     /// manifest (a legacy, unversioned "v0" vault).

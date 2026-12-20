@@ -1,9 +1,11 @@
+use crate::{
+    entry::{
+        PrivateKeys, PublicKey,
+        version01::SymmetricKey,
+    },
+    manifest::ManifestError,
+};
 use thiserror::Error;
-use x448::PublicKey as X448PublicKey;
-use zeroize::Zeroizing;
-
-use super::version01::SymmetricKey;
-use crate::manifest::ManifestError;
 
 /// Errors surfaced while loading key material from the vault.
 #[derive(Debug, Error)]
@@ -17,12 +19,18 @@ pub enum KeyError {
     /// Key data has an unexpected format or length.
     #[error("invalid key data")]
     InvalidKeyData,
+    /// The AEAD cipher could not be initialised (should not happen).
+    #[error("failed to initialise cipher")]
+    CipherInit,
+    /// The manifest could not be read or names an unsupported version.
+    #[error(transparent)]
+    Manifest(#[from] ManifestError),
 }
 
 #[mockall::automock]
 pub trait DiariaKeyManager {
-    fn load_private_key(&self) -> Result<Zeroizing<[u8; 56]>, KeyError>;
-    fn load_public_key(&self) -> Result<X448PublicKey, KeyError>;
+    fn load_private_keys(&self) -> Result<PrivateKeys, KeyError>;
+    fn load_public_key(&self) -> Result<PublicKey, KeyError>;
     fn load_symmetric_key(&self) -> Result<SymmetricKey, KeyError>;
     /// Read and validate the vault's format version from its manifest.
     ///

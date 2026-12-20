@@ -52,6 +52,7 @@ mod tests {
     #![allow(clippy::expect_used, reason = "test assertions may unwrap/expect")]
 
     use super::*;
+    use crate::entry::PublicKey;
     use crate::entry::key_manager::MockDiariaKeyManager;
     use crate::entry::repository::MockDiariaEntryRepository;
     use crate::entry::version01::generate_keypair;
@@ -74,7 +75,7 @@ mod tests {
             .returning(move || Ok(salt));
         key_manager
             .expect_load_public_key()
-            .returning(move || Ok(public_key));
+            .returning(move || Ok(PublicKey::V1(public_key)));
 
         let mut file_system = MockFileSystem::new();
         let source_dir = PathBuf::from("/tmp/inbox");

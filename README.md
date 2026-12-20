@@ -48,14 +48,17 @@ Entries are protected by two keys:
 - An **asymmetric** keypair encrypts entries. The public key is enough to write
   new entries, so adding an entry never needs your password. The private key —
   required to read entries back — is itself encrypted with your password.
-- A **symmetric** key is mixed into the key derivation: it is concatenated with
-  the per-entry ephemeral Diffie-Hellman shared secret and fed into HKDF-SHA256
-  as input key material. It is a local secret (it never leaves the vault
-  directory and is not synced to git), so reading entries back requires both the
-  X448 private key *and* this symmetric key.
+  Current vaults use the post-quantum hybrid X-Wing KEM (ML-KEM-768 + X25519)
+  through HPKE; adding or reading entries never uses a raw shared secret.
+- A **symmetric** key acts as HPKE's pre-shared key, mixed into the key
+  schedule alongside the KEM shared secret. It is a local secret (it never
+  leaves the vault directory and is not synced to git), so reading entries back
+  requires both the private key *and* this symmetric key.
 
 Contents are compressed before encryption, and each entry is versioned on disk
-so the format can evolve.
+so the format can evolve. Vaults created by older versions (format v1, which
+used X448) are still readable and can be upgraded in place with `diaria migrate`;
+old entries stay readable through the preserved v1 key and new entries use v2.
 
 Because entries are just encrypted files under your data directory, the whole
 diary can be kept in a git repository and synced across machines with
@@ -65,8 +68,9 @@ diary can be kept in a git repository and synced across machines with
 
 - **No sender authentication.** Anyone with access to the vault directory's
   `key.pub` and `key.sym` (both unencrypted) can author diary entries that
-  decrypt cleanly and are indistinguishable from yours — the XChaCha20Poly1305
-  tag only proves integrity, not authorship. This is a deliberate trade-off for
+  decrypt cleanly and are indistinguishable from yours — the AEAD tag only
+  proves integrity, not authorship (in v2, HPKE PSK mode authenticates
+  possession of `key.sym`, not the writer). This is a deliberate trade-off for
   the "adding needs no password" UX. Ensuring the `key.sym` file stays secret
   is the only guarantee that authorship belongs to you.
 

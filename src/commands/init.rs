@@ -1,22 +1,10 @@
-use chacha20poly1305::{
-    Key, KeyInit as _, XChaCha20Poly1305,
-    aead::{Aead as _, Generate as _},
-};
-use thiserror::Error;
-
 use crate::{
-    crypto::{CipherPrivateKey, derive_key_from_password, generate_random_bytes},
-    entry::{repository::DiariaMetaRepository, version01::generate_keypair},
+    crypto::{encrypt_private_key, generate_random_bytes},
+    entry::{repository::DiariaMetaRepository, version02},
     manifest::Manifest,
     util::password::PasswordService,
     util::stdout_printer::UserOutput,
 };
-
-#[derive(Debug, Error)]
-enum InitError {
-    #[error("failed to encrypt private key")]
-    Encryption,
-}
 
 pub struct Command {
     repo: Box<dyn DiariaMetaRepository>,
@@ -41,27 +29,15 @@ impl Command {
         self.repo.create_structure();
 
         let password = self.password.get_password();
-
-        let argon2_salt = generate_random_bytes::<32>();
         let symmetric_key = generate_random_bytes::<32>();
 
-        let (private_key, public_key) = generate_keypair();
-        let encryption_key = derive_key_from_password(&password, &argon2_salt);
-
-        let cipher = XChaCha20Poly1305::new(&Key::from(*encryption_key));
-        let nonce = chacha20poly1305::XNonce::generate();
-        let encrypted_private_key = cipher
-            .encrypt(&nonce, &private_key.as_bytes()[..])
-            .map_err(|_| InitError::Encryption)?;
-
-        let cipher_key = CipherPrivateKey {
-            salt: argon2_salt,
-            nonce,
-            ciphertext: encrypted_private_key,
-        };
+        let (private_key, public_key) = version02::generate_keypair();
+        let private_key_bytes = version02::serialize_private_key(&private_key);
+        let public_key_bytes = version02::serialize_public_key(&public_key);
+        let cipher_key = encrypt_private_key(password.as_str(), &private_key_bytes);
 
         self.repo.store_private_key_raw(&cipher_key.serialize())?;
-        self.repo.store_public_key_raw(public_key.as_bytes())?;
+        self.repo.store_public_key_raw(&public_key_bytes)?;
         self.repo.store_symmetric_key_raw(&symmetric_key)?;
         self.repo
             .store_manifest_raw(Manifest::current().to_toml().as_bytes())?;
@@ -81,15 +57,10 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
-    use chacha20poly1305::{
-        XChaCha20Poly1305,
-        aead::{Aead as _, KeyInit as _},
-    };
-    use x448::{X448_BASEPOINT_BYTES, x448};
-
     use super::*;
-    use crate::crypto::{CipherPrivateKey, derive_key_from_password};
+    use crate::crypto::decrypt_private_key;
     use crate::entry::repository::MockDiariaMetaRepository;
+    use crate::entry::{PrivateKeys, PublicKey, decode, encode};
     use crate::manifest::{CURRENT_VERSION, Manifest};
     use crate::util::password::MockPasswordService;
     use crate::util::stdout_printer::MockUserOutput;
@@ -165,19 +136,29 @@ mod tests {
             Manifest::current().to_toml().into_bytes()
         );
 
-        let cipher_key = CipherPrivateKey::from(encrypted_private.as_slice());
-        let encryption_key = derive_key_from_password("test", &cipher_key.salt);
-        let cipher = XChaCha20Poly1305::new(&Key::from(*encryption_key));
-        let decrypted = cipher
-            .decrypt(&cipher_key.nonce, cipher_key.ciphertext.as_slice())
-            .expect("stored private key decrypts with the password");
-        let decrypted_private: [u8; 56] = decrypted
+        let decrypted_private =
+            decrypt_private_key("test", &encrypted_private).expect("stored private key decrypts");
+        let parsed_private =
+            version02::parse_private_key(&decrypted_private).expect("valid v2 private key");
+        let parsed_public =
+            version02::parse_public_key(&captured_public).expect("valid v2 public key");
+        let symmetric_key: [u8; 32] = captured_symmetric
             .as_slice()
             .try_into()
-            .expect("decrypted private key is 56 bytes");
+            .expect("symmetric key is 32 bytes");
 
-        let derived_public = x448(decrypted_private, X448_BASEPOINT_BYTES)
-            .expect("private key derives a valid public key");
-        assert_eq!(derived_public.as_slice(), captured_public.as_slice());
+        let encoded = encode(
+            &PublicKey::V2(Box::new(parsed_public)),
+            "round trip",
+            &symmetric_key,
+        )
+        .expect("encode with stored public key");
+        let keys = PrivateKeys {
+            v1: None,
+            v2: Some(parsed_private),
+        };
+        let decoded =
+            decode(&keys, &encoded, &symmetric_key).expect("decode with stored private key");
+        assert_eq!(decoded.as_str(), "round trip");
     }
 }

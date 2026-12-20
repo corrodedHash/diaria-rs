@@ -1,18 +1,15 @@
 use crate::{
-    crypto::{CipherPrivateKey, derive_key_from_password},
+    crypto::{PrivateKeyError, decrypt_private_key},
     entry::{
+        PrivateKeys, PublicKey,
         key_manager::{DiariaKeyManager, KeyError},
         repository::DiariaMetaRepository,
-        version01::SymmetricKey,
+        version01::{self, SymmetricKey},
+        version02,
     },
     manifest::{Manifest, ManifestError},
     util::password::PasswordService,
 };
-use chacha20poly1305::{
-    Key, XChaCha20Poly1305,
-    aead::{Aead, KeyInit},
-};
-use x448::PublicKey as X448PublicKey;
 use zeroize::Zeroizing;
 
 pub(in crate::di) struct FsKeyManager {
@@ -26,6 +23,21 @@ impl FsKeyManager {
         password: Box<dyn PasswordService>,
     ) -> Self {
         Self { repo, password }
+    }
+
+    fn decrypt_key(password: &str, raw: &[u8]) -> Result<Zeroizing<Vec<u8>>, KeyError> {
+        decrypt_private_key(password, raw).map_err(|e| match e {
+            PrivateKeyError::Decryption => KeyError::Decryption,
+            PrivateKeyError::CipherInit => KeyError::CipherInit,
+        })
+    }
+
+    fn load_v1_private_key(password: &str, raw: &[u8]) -> Result<Zeroizing<[u8; 56]>, KeyError> {
+        let decrypted = Self::decrypt_key(password, raw)?;
+        let mut private_key = Zeroizing::new([0u8; 56]);
+        let slice = decrypted.get(..56).ok_or(KeyError::InvalidKeyData)?;
+        private_key.copy_from_slice(slice);
+        Ok(private_key)
     }
 }
 
@@ -41,9 +53,22 @@ impl DiariaKeyManager for FsKeyManager {
         Ok(symkey)
     }
 
-    fn load_public_key(&self) -> Result<X448PublicKey, KeyError> {
-        let key_bytes = self.repo.fetch_public_key_raw().map_err(|_| KeyError::Io)?;
-        X448PublicKey::from_bytes(&key_bytes).ok_or(KeyError::InvalidKeyData)
+    fn load_public_key(&self) -> Result<PublicKey, KeyError> {
+        match self.load_manifest_version()? {
+            v if v == u32::from(version01::VERSION) => {
+                let key_bytes = self.repo.fetch_public_key_raw().map_err(|_| KeyError::Io)?;
+                let key =
+                    x448::PublicKey::from_bytes(&key_bytes).ok_or(KeyError::InvalidKeyData)?;
+                Ok(PublicKey::V1(key))
+            }
+            v if v == u32::from(version02::VERSION) => {
+                let key_bytes = self.repo.fetch_public_key_raw().map_err(|_| KeyError::Io)?;
+                let key = version02::parse_public_key(&key_bytes)
+                    .map_err(|_| KeyError::InvalidKeyData)?;
+                Ok(PublicKey::V2(Box::new(key)))
+            }
+            _ => Err(KeyError::InvalidKeyData),
+        }
     }
 
     fn load_manifest_version(&self) -> Result<u32, ManifestError> {
@@ -55,33 +80,53 @@ impl DiariaKeyManager for FsKeyManager {
         Manifest::parse(&raw).map(|m| m.version)
     }
 
-    fn load_private_key(&self) -> Result<Zeroizing<[u8; 56]>, KeyError> {
-        let key_bytes = self
-            .repo
-            .fetch_private_key_raw()
-            .map_err(|_| KeyError::Io)?;
-        let cipher_key = CipherPrivateKey::from(key_bytes.as_slice());
-
+    fn load_private_keys(&self) -> Result<PrivateKeys, KeyError> {
         let password = self.password.get_password();
-        let encryption_key = derive_key_from_password(&password, &cipher_key.salt);
+        match self.load_manifest_version()? {
+            v if v == u32::from(version01::VERSION) => {
+                let raw = self
+                    .repo
+                    .fetch_private_key_raw()
+                    .map_err(|_| KeyError::Io)?;
+                let key = Self::load_v1_private_key(password.as_str(), &raw)?;
+                Ok(PrivateKeys {
+                    v1: Some(key),
+                    v2: None,
+                })
+            }
+            v if v == u32::from(version02::VERSION) => {
+                let raw = self
+                    .repo
+                    .fetch_private_key_raw()
+                    .map_err(|_| KeyError::Io)?;
+                let decrypted = Self::decrypt_key(password.as_str(), &raw)?;
+                let key = version02::parse_private_key(&decrypted)
+                    .map_err(|_| KeyError::InvalidKeyData)?;
 
-        let cipher = XChaCha20Poly1305::new(&Key::from(*encryption_key));
+                let legacy = self
+                    .repo
+                    .fetch_legacy_private_key_raw()
+                    .map_err(|_| KeyError::Io)?;
+                let v1 = match legacy {
+                    Some(legacy_raw) => {
+                        Some(Self::load_v1_private_key(password.as_str(), &legacy_raw)?)
+                    }
+                    None => None,
+                };
 
-        let decrypted = Zeroizing::new(
-            cipher
-                .decrypt(&cipher_key.nonce, cipher_key.ciphertext.as_slice())
-                .map_err(|_| KeyError::Decryption)?,
-        );
-
-        let mut private_key = Zeroizing::new([0u8; 56]);
-        let slice = decrypted.get(..56).ok_or(KeyError::InvalidKeyData)?;
-        private_key.copy_from_slice(slice);
-        Ok(private_key)
+                Ok(PrivateKeys { v1, v2: Some(key) })
+            }
+            _ => Err(KeyError::InvalidKeyData),
+        }
     }
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used, reason = "test assertions may unwrap/expect")]
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test assertions may unwrap/expect/panic"
+)]
 mod tests {
     use super::*;
     use crate::entry::repository::MockDiariaMetaRepository;
@@ -97,6 +142,13 @@ mod tests {
 
     fn make_key_manager(repo: MockDiariaMetaRepository) -> FsKeyManager {
         FsKeyManager::new(Box::new(repo), Box::new(MockPasswordService::new()))
+    }
+
+    fn v1_manifest_repo() -> MockDiariaMetaRepository {
+        let mut repo = MockDiariaMetaRepository::new();
+        repo.expect_fetch_manifest_raw()
+            .returning(|| Ok(Some(b"version = 1\n".to_vec())));
+        repo
     }
 
     #[test]
@@ -115,7 +167,7 @@ mod tests {
 
     #[test]
     fn load_public_key_returns_io_error_on_fetch_error() {
-        let mut repo = MockDiariaMetaRepository::new();
+        let mut repo = v1_manifest_repo();
         repo.expect_fetch_public_key_raw().returning(|| {
             Err(Box::new(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
@@ -129,7 +181,7 @@ mod tests {
 
     #[test]
     fn load_public_key_returns_invalid_key_data_on_bad_bytes() {
-        let mut repo = MockDiariaMetaRepository::new();
+        let mut repo = v1_manifest_repo();
         repo.expect_fetch_public_key_raw()
             .returning(|| Ok(vec![0u8; 10]));
 
@@ -176,6 +228,8 @@ mod tests {
             .returning(|| Ok(SYMKEY.to_vec()));
         repo.expect_fetch_manifest_raw()
             .returning(|| Ok(Some(MANIFEST.to_vec())));
+        repo.expect_fetch_legacy_private_key_raw()
+            .returning(|| Ok(None));
 
         let mut password = MockPasswordService::new();
         password
@@ -188,15 +242,20 @@ mod tests {
             1
         );
         let public_key = km.load_public_key().expect("fixture public key parses");
+        let PublicKey::V1(public_key) = public_key else {
+            panic!("fixture vault is v1");
+        };
         assert_eq!(public_key.as_bytes().as_slice(), PUBLIC_KEY);
         let symmetric_key = km
             .load_symmetric_key()
             .expect("fixture symmetric key loads");
-        let private_key = km
-            .load_private_key()
+        let private_keys = km
+            .load_private_keys()
             .expect("fixture private key decrypts with password");
+        assert!(private_keys.v1.is_some());
+        assert!(private_keys.v2.is_none());
 
-        let decoded = crate::entry::decode(&private_key, CIPHERTEXT, &symmetric_key)
+        let decoded = crate::entry::decode(&private_keys, CIPHERTEXT, &symmetric_key)
             .expect("fixture entry decodes");
         assert_eq!(decoded.as_str(), PLAINTEXT);
     }

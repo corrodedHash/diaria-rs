@@ -112,6 +112,7 @@ mod tests {
     #![allow(clippy::expect_used, clippy::panic)]
 
     use super::*;
+    use crate::entry::PublicKey;
     use crate::entry::key_manager::MockDiariaKeyManager;
     use crate::entry::repository::MockDiariaEntryRepository;
     use crate::entry::version01::generate_keypair;
@@ -157,7 +158,7 @@ mod tests {
         let (_, pk) = generate_keypair();
         key_manager
             .expect_load_public_key()
-            .returning(move || Ok(pk));
+            .returning(move || Ok(PublicKey::V1(pk)));
 
         let mut file_loader = MockFileLoader::new();
         file_loader
@@ -226,7 +227,7 @@ mod tests {
         let (_, pk) = generate_keypair();
         key_manager
             .expect_load_public_key()
-            .returning(move || Ok(pk));
+            .returning(move || Ok(PublicKey::V1(pk)));
 
         let mut file_loader = MockFileLoader::new();
         file_loader

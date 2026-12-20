@@ -2,7 +2,11 @@ use argon2::{
     Argon2,
     password_hash::{PasswordHasher, SaltString},
 };
-use chacha20poly1305::XNonce;
+use chacha20poly1305::{
+    XChaCha20Poly1305, XNonce,
+    aead::{Aead, Generate, KeyInit},
+};
+use thiserror::Error;
 use zeroize::Zeroizing;
 
 /// Derives a 32-byte symmetric key from a password and salt using Argon2.
@@ -30,6 +34,14 @@ pub fn derive_key_from_password(password: &str, salt: &[u8; 32]) -> Zeroizing<[u
     let mut key = Zeroizing::new([0u8; 32]);
     key.copy_from_slice(hash.as_bytes());
     key
+}
+
+#[derive(Debug, Error)]
+pub enum PrivateKeyError {
+    #[error("failed to decrypt the private key (wrong password?)")]
+    Decryption,
+    #[error("failed to initialise cipher")]
+    CipherInit,
 }
 
 /// The password-encrypted private key as stored on disk: `salt || nonce || ciphertext`.
@@ -63,4 +75,36 @@ impl From<&[u8]> for CipherPrivateKey {
             ciphertext: ciphertext.to_vec(),
         }
     }
+}
+
+#[allow(clippy::expect_used)]
+pub fn encrypt_private_key(password: &str, private_key: &[u8]) -> CipherPrivateKey {
+    let mut salt = [0u8; 32];
+    rand::fill(&mut salt);
+    let encryption_key = derive_key_from_password(password, &salt);
+    let cipher =
+        XChaCha20Poly1305::new_from_slice(&*encryption_key).expect("Failed to create cipher");
+    let nonce = XNonce::generate();
+    let ciphertext = cipher
+        .encrypt(&nonce, private_key)
+        .expect("Failed to encrypt private key");
+    CipherPrivateKey {
+        salt,
+        nonce,
+        ciphertext,
+    }
+}
+
+pub fn decrypt_private_key(
+    password: &str,
+    data: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, PrivateKeyError> {
+    let cipher_key = CipherPrivateKey::from(data);
+    let encryption_key = derive_key_from_password(password, &cipher_key.salt);
+    let cipher = XChaCha20Poly1305::new_from_slice(&*encryption_key)
+        .map_err(|_| PrivateKeyError::CipherInit)?;
+    let decrypted = cipher
+        .decrypt(&cipher_key.nonce, cipher_key.ciphertext.as_slice())
+        .map_err(|_| PrivateKeyError::Decryption)?;
+    Ok(Zeroizing::new(decrypted))
 }

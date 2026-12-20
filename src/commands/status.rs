@@ -85,6 +85,12 @@ impl Command {
         let _ = writeln!(report, "Entries: {}", entries_dir.display());
         let _ = writeln!(report, "Vault format version: {vault_version}");
         let _ = writeln!(report, "Setup: {vault_setup}");
+        if vault_version == "1" {
+            let _ = writeln!(
+                report,
+                "Migration: run `diaria migrate` to upgrade to format version 2"
+            );
+        }
         report.push_str("Keys:\n");
         let _ = writeln!(
             report,
@@ -165,7 +171,7 @@ mod tests {
         let mut out = MockUserOutput::new();
         out.expect_print()
             .withf(|text| {
-                text.contains("Vault format version: 1")
+                text.contains("Vault format version: 2")
                     && text.contains("Setup: initialized")
                     && text.contains("found")
                     && !text.contains("missing")

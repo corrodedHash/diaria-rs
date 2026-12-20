@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// The format version this binary writes and considers current.
-pub const CURRENT_VERSION: u32 = 1;
+pub const CURRENT_VERSION: u32 = 2;
 
 /// Contents of `manifest.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +85,12 @@ mod tests {
         let parsed = Manifest::parse(toml.as_bytes()).expect("current manifest parses");
         assert_eq!(parsed, manifest);
         assert_eq!(parsed.version, CURRENT_VERSION);
+    }
+
+    #[test]
+    fn accepts_v1_manifest() {
+        let parsed = Manifest::parse(b"version = 1\n").expect("v1 manifest parses");
+        assert_eq!(parsed.version, 1);
     }
 
     #[test]

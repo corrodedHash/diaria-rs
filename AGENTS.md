@@ -6,8 +6,11 @@ making changes.
 ## Project
 
 `diaria` is an encrypted, plain-text command-line diary. Entries are compressed
-(brotli) and encrypted (X448 + XChaCha20Poly1305) at rest under an XDG data
-directory. The whole vault can live in a git repo and sync across machines.
+(brotli) and encrypted at rest under an XDG data directory. The whole vault can
+live in a git repo and sync across machines. Current vaults (format v2) use
+post-quantum hybrid encryption: HPKE with X-Wing (ML-KEM-768 + X25519) and the
+local `key.sym` as PSK. Legacy v1 vaults (X448) remain readable and can be
+migrated in place with `diaria migrate`.
 
 The crypto stack (KDF, AEAD, key algorithm, on-disk layout) is **implied by a
 single integer format version** in `manifest.toml` — never read from disk as
@@ -88,12 +91,19 @@ Resolved via `xdg::BaseDirectories::with_prefix("diaria")` →
 `$XDG_DATA_HOME/diaria/`:
 
 ```
-<base>/key.key         # password-encrypted private key: salt||nonce||ciphertext
-<base>/key.pub         # X448 public key (56 bytes)
-<base>/key.sym         # symmetric salt (32 bytes)
-<base>/manifest.toml   # version = <u32>
+<base>/key.key         # password-encrypted active private key: salt||nonce||ciphertext
+<base>/key.pub         # active public key (v2: X-Wing 1216 bytes; v1: X448 56 bytes)
+<base>/key.sym         # symmetric PSK (32 bytes)
+<base>/key.v1.key      # preserved v1 X448 private key (migrated v2 vaults only)
+<base>/key.v1.pub      # preserved v1 X448 public key (migrated v2 vaults only)
+<base>/manifest.toml   # version = 1 | 2
 <base>/entries/        # *.diaria entry files, optionally a git repo for sync
 ```
+
+`CURRENT_VERSION` is 2. The manifest version selects the key algorithm and
+layout: v1 uses X448 in `key.key`/`key.pub`, while v2 uses X-Wing in the same
+active files and optionally keeps the old X448 key in `key.v1.*` for decoding
+v1 entries after migration. Vaults created fresh at v2 have no `key.v1.*`.
 
 `DiariaMetaRepository` owns key/manifest I/O; `DiariaEntryRepository` owns
 entry listing/reading/writing. `DiariaFsRepository` implements both.
@@ -105,30 +115,60 @@ It dispatches on the version byte to a per-version body codec. Adding a format
 version = new `versionNN.rs` module + a new `match` arm in `decode()`. Do not
 mutate existing version codecs.
 
-`src/entry/version01.rs` is the v1 body: ephemeral X448 keypair → HKDF-SHA256
-→ XChaCha20Poly1305, with brotli compression before encryption. The HKDF input
-key material is the ephemeral X448 shared secret concatenated with the
-per-vault symmetric key (a local secret), with a fixed domain-separation salt.
-Body layout: `ephemeral_pub(56) || nonce(24) || ciphertext`.
+`src/entry/version01.rs` is the legacy v1 body: ephemeral X448 keypair →
+HKDF-SHA256 → XChaCha20Poly1305, with brotli compression before encryption. The
+HKDF input key material is the ephemeral X448 shared secret concatenated with
+the per-vault symmetric key (a local secret), with a fixed domain-separation
+salt. Body layout: `ephemeral_pub(56) || nonce(24) || ciphertext`.
+
+`src/entry/version02.rs` is the current v2 body: HPKE
+(`draft-ietf-hpke-pq` ciphersuite) with KEM X-Wing (`ML-KEM-768-X25519`,
+KEM ID `0x647A`), KDF TurboSHAKE128 (KDF ID `0x0012`), and AEAD
+ChaCha20Poly1305 (AEAD ID `0x0003`), in **PSK mode** with `key.sym` (32 bytes)
+as the PSK and fixed `psk_id = "diaria-key-sym-v2"`. `info = "diaria-entry-v2"`,
+`aad = "DIARIA\x02"`. Content is brotli-compressed before single-shot HPKE
+sealing; body layout: `enc(1120) || ct` where `ct` carries HPKE's appended
+16-byte AEAD tag. No nonce is stored; HPKE derives the per-entry nonce.
+`key.sym` is not rotated (fixed per vault and preserved by migration).
+
+Adding another format version = new `versionNN.rs` + new `match` arm in
+`encode()`/`decode()`. Never mutate existing version codecs or the v1 X448 key
+math; migrated vaults must keep decoding v1 entries.
 
 ### Keys
 
-`init` generates an X448 keypair, a 32-byte symmetric key (`key.sym`), and an
-Argon2 salt; the private key is encrypted with a key derived from the password
-(`src/crypto.rs::derive_key_from_password`). Reading entries needs the
-password (to decrypt the private key); **adding** entries only needs the public
-key + `key.sym`, so `add` never prompts for a password.
+`init` creates a v2 vault: an X-Wing keypair, a 32-byte symmetric key
+(`key.sym`), and an Argon2 salt; the private key is encrypted with a key
+derived from the password (`src/crypto.rs::derive_key_from_password`). Reading
+entries needs the password (to decrypt the private key); **adding** entries only
+needs the public key + `key.sym`, so `add` never prompts for a password.
 
-`key.sym` is a local secret folded into the HKDF _input key material_, so 
-breaking X448 alone is not enough to recover an entry's AEAD key.
-It must not be synced to remotes; only the `entries/` subtree is synced (via
+`key.sym` is a local secret used as the HPKE pre-shared key, so breaking
+X-Wing/X25519/ML-KEM alone is not enough to recover an entry's AEAD key. It must
+not be synced to remotes; only the `entries/` subtree is synced (via
 `diaria sync`), which keeps `key.sym` local.
+
+### Migration v1 → v2
+
+`diaria migrate` upgrades a version 1 vault to version 2. It asks for the
+password (validating it against the existing private key), copies
+`key.key`/`key.pub` to `key.v1.key`/`key.v1.pub`, writes a fresh X-Wing keypair
+to the active `key.key`/`key.pub`, then updates the manifest last. If
+interrupted, re-running `migrate` resumes from the preserved `key.v1.*` copies.
+Existing entries are **not re-encrypted**: they stay version 1 and decrypt
+through the preserved X448 key, while new entries use version 2. The command is
+idempotent on an already-v2 vault.
+
+`key.sym` rotation is not implemented: the same PSK is kept across migration
+so v1/v2 both continue to work. `psk_id` is a fixed protocol label, not a
+rotating secret identifier.
 
 ### Security limitations
 
-- **No sender authentication.** The XChaCha20Poly1305 tag proves integrity, not
-  authorship. Anyone with `key.pub` + `key.sym` (both unencrypted in the vault
-  dir) can author entries that decrypt cleanly and look authentic. This is a
+- **No sender authentication.** The AEAD tag proves integrity, not authorship.
+  Anyone with `key.pub` + `key.sym` (both unencrypted in the vault dir) can
+  author entries that decrypt cleanly and look authentic — in v2, HPKE PSK
+  mode authenticates possession of `key.sym`, not the writer's identity. This is a
   deliberate trade-off for "add needs no password". The `key.sym` is supposed to stay local,
   which is the only guard against addition of forged entries.
   Documenting, not patching: closing it would require signing entries with the
@@ -184,10 +224,11 @@ with `mise run e2e` (builds first, then `pytest`).
   real bug in `stats`.
 - `sync` shells out to `git -C <entries> add/commit/push/pull`. It's a no-op
   (with a message) when `entries/.git` doesn't exist.
-- `Manifest::parse` rejects version 0 and any version > `CURRENT_VERSION` (a
-  future binary's vault). A missing manifest = legacy "v0" vault, refused with
-  `LegacyUnversioned`. Never invent a version the binary doesn't know how to
-  handle.
+- `Manifest::parse` rejects version 0 and any version > `CURRENT_VERSION`
+  (currently 2). Version 1 is accepted for legacy read/migrate support and is
+  refused by `init` (which always writes v2). A missing manifest = legacy "v0"
+  vault, refused with `LegacyUnversioned`. Never invent a version the binary
+  doesn't know how to handle.
 
 ## Commits
 

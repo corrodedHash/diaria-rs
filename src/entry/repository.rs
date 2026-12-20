@@ -29,11 +29,17 @@ pub trait DiariaMetaRepository {
 
     fn store_private_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
     fn store_public_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
+    fn store_legacy_private_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
+    fn store_legacy_public_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
     fn store_symmetric_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
     fn store_manifest_raw(&self, manifest: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
 
     fn fetch_private_key_raw(&self) -> Result<Vec<u8>, Box<dyn std::error::Error>>;
     fn fetch_public_key_raw(&self) -> Result<Vec<u8>, Box<dyn std::error::Error>>;
+    /// Read the preserved v1 (`key.v1.*`) private key of a migrated v2 vault,
+    /// or `None` when the vault has no legacy key.
+    fn fetch_legacy_private_key_raw(&self) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>>;
+    fn fetch_legacy_public_key_raw(&self) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>>;
     fn fetch_symmetric_key_raw(&self) -> Result<Vec<u8>, Box<dyn std::error::Error>>;
     /// Read the raw `manifest.toml` bytes, or `None` if the vault has no
     /// manifest (a legacy, unversioned "v0" vault).
@@ -142,6 +148,16 @@ impl DiariaMetaRepository for DiariaFsRepository {
         Ok(())
     }
 
+    fn store_legacy_private_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+        std::fs::write(self.get_base_dir().join("key.v1.key"), key)?;
+        Ok(())
+    }
+
+    fn store_legacy_public_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+        std::fs::write(self.get_base_dir().join("key.v1.pub"), key)?;
+        Ok(())
+    }
+
     fn store_symmetric_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
         std::fs::write(self.get_base_dir().join("key.sym"), key)?;
         Ok(())
@@ -158,6 +174,22 @@ impl DiariaMetaRepository for DiariaFsRepository {
 
     fn fetch_public_key_raw(&self) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         Ok(std::fs::read(self.get_base_dir().join("key.pub"))?)
+    }
+
+    fn fetch_legacy_private_key_raw(&self) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
+        match std::fs::read(self.get_base_dir().join("key.v1.key")) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(Box::new(e)),
+        }
+    }
+
+    fn fetch_legacy_public_key_raw(&self) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
+        match std::fs::read(self.get_base_dir().join("key.v1.pub")) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(Box::new(e)),
+        }
     }
 
     fn fetch_symmetric_key_raw(&self) -> Result<Vec<u8>, Box<dyn std::error::Error>> {

@@ -39,9 +39,9 @@ impl Command {
         };
 
         let salt = self.key_manager.load_symmetric_key()?;
-        let private_key = self.key_manager.load_private_key()?;
+        let private_keys = self.key_manager.load_private_keys()?;
         let data = self.repository.read_entry(&entry_path)?;
-        let plaintext = decode(&private_key, &data, &salt)?;
+        let plaintext = decode(&private_keys, &data, &salt)?;
         self.user_output.print(&plaintext);
         Ok(())
     }

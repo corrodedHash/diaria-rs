@@ -20,6 +20,7 @@ def test_write_read_roundtrip(diaria: Path, vault: Vault, tmp_path: Path):
 
     # `add` stores exactly one entry, named after its creation timestamp.
     [diary_file] = list(vault.entries.iterdir())
+    assert diary_file.read_bytes()[:7] == b"DIARIA\x02"
 
     read_output = subprocess.run(
         [diaria, "read", diary_file],

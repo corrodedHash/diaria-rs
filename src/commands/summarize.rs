@@ -74,8 +74,9 @@ mod tests {
     use super::*;
     use crate::entry::key_manager::MockDiariaKeyManager;
     use crate::entry::repository::MockDiariaEntryRepository;
-    use crate::entry::version01::{SymmetricKey, generate_keypair};
-    use crate::entry::{PrivateKeys, PublicKey, encode};
+    use crate::entry::version01::generate_keypair;
+    use crate::entry::{PrivateKeys, PublicKey, SymmetricKey, encode};
+    use crate::manifest::VaultVersion;
     use crate::util::clock::MockClock;
     use crate::util::stdout_printer::MockUserOutput;
     use chrono::{Local, TimeZone as _};
@@ -118,16 +119,13 @@ mod tests {
         let mut key_manager = MockDiariaKeyManager::new();
         key_manager
             .expect_load_manifest_version()
-            .returning(|| Ok(1));
+            .returning(|| Ok(VaultVersion::V1));
         key_manager
             .expect_load_symmetric_key()
             .returning(move || Ok(salt));
-        key_manager.expect_load_private_keys().returning(move || {
-            Ok(PrivateKeys {
-                v1: Some(Zeroizing::new(*private_key.as_bytes())),
-                v2: None,
-            })
-        });
+        key_manager
+            .expect_load_private_keys()
+            .returning(move || Ok(PrivateKeys::V1(Zeroizing::new(*private_key.as_bytes()))));
 
         let mut clock = MockClock::new();
         clock.expect_now().returning(fixed_now);

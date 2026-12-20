@@ -1,6 +1,6 @@
 use crate::{
-    crypto::{encrypt_private_key, generate_random_bytes},
-    entry::{repository::DiariaMetaRepository, version02},
+    crypto::generate_random_bytes,
+    entry::{create_v2_key_material, repository::DiariaMetaRepository},
     manifest::Manifest,
     util::password::PasswordService,
     util::stdout_printer::UserOutput,
@@ -31,13 +31,10 @@ impl Command {
         let password = self.password.get_password();
         let symmetric_key = generate_random_bytes::<32>();
 
-        let (private_key, public_key) = version02::generate_keypair();
-        let private_key_bytes = version02::serialize_private_key(&private_key);
-        let public_key_bytes = version02::serialize_public_key(&public_key);
-        let cipher_key = encrypt_private_key(password.as_str(), &private_key_bytes);
+        let (private_key, public_key) = create_v2_key_material(password.as_str());
 
-        self.repo.store_private_key_raw(&cipher_key.serialize())?;
-        self.repo.store_public_key_raw(&public_key_bytes)?;
+        self.repo.store_private_key_raw(&private_key)?;
+        self.repo.store_public_key_raw(&public_key)?;
         self.repo.store_symmetric_key_raw(&symmetric_key)?;
         self.repo
             .store_manifest_raw(Manifest::current().to_toml().as_bytes())?;
@@ -139,9 +136,10 @@ mod tests {
         let decrypted_private =
             decrypt_private_key("test", &encrypted_private).expect("stored private key decrypts");
         let parsed_private =
-            version02::parse_private_key(&decrypted_private).expect("valid v2 private key");
-        let parsed_public =
-            version02::parse_public_key(&captured_public).expect("valid v2 public key");
+            crate::entry::version02::parse_private_key(&decrypted_private)
+                .expect("valid v2 private key");
+        let parsed_public = crate::entry::version02::parse_public_key(&captured_public)
+            .expect("valid v2 public key");
         let symmetric_key: [u8; 32] = captured_symmetric
             .as_slice()
             .try_into()
@@ -153,9 +151,9 @@ mod tests {
             &symmetric_key,
         )
         .expect("encode with stored public key");
-        let keys = PrivateKeys {
-            v1: None,
-            v2: Some(parsed_private),
+        let keys = PrivateKeys::V2 {
+            v2: Box::new(parsed_private),
+            legacy_v1: None,
         };
         let decoded =
             decode(&keys, &encoded, &symmetric_key).expect("decode with stored private key");

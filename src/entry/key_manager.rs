@@ -1,27 +1,22 @@
 use crate::{
-    entry::{
-        PrivateKeys, PublicKey,
-        version01::SymmetricKey,
-    },
-    manifest::ManifestError,
+    crypto::PrivateKeyError,
+    entry::{PrivateKeys, PublicKey, SymmetricKey},
+    manifest::{ManifestError, VaultVersion},
 };
 use thiserror::Error;
 
 /// Errors surfaced while loading key material from the vault.
 #[derive(Debug, Error)]
 pub enum KeyError {
-    /// The private key could not be decrypted — almost always a wrong password.
-    #[error("failed to decrypt the private key (wrong password?)")]
-    Decryption,
+    /// The private key could not be decrypted or parsed.
+    #[error(transparent)]
+    PrivateKey(#[from] PrivateKeyError),
     /// A key file could not be read from the vault.
     #[error("failed to read key material from the vault")]
     Io,
     /// Key data has an unexpected format or length.
     #[error("invalid key data")]
     InvalidKeyData,
-    /// The AEAD cipher could not be initialised (should not happen).
-    #[error("failed to initialise cipher")]
-    CipherInit,
     /// The manifest could not be read or names an unsupported version.
     #[error(transparent)]
     Manifest(#[from] ManifestError),
@@ -38,5 +33,5 @@ pub trait DiariaKeyManager {
     /// vault and [`ManifestError::UnknownVersion`] for one written by a newer
     /// binary, so callers can refuse to operate on a format they don't fully
     /// understand.
-    fn load_manifest_version(&self) -> Result<u32, ManifestError>;
+    fn load_manifest_version(&self) -> Result<VaultVersion, ManifestError>;
 }

@@ -2,11 +2,10 @@ use hpke::{
     Deserializable as _, Kem as _, OpModeR, OpModeS, PskBundle, Serializable as _,
     aead::ChaCha20Poly1305, kdf::KdfTurboShake128, kem::XWing, single_shot_open, single_shot_seal,
 };
-use std::io::Read;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-use super::version01::SymmetricKey;
+use super::payload::{self, SymmetricKey};
 
 pub type PublicKey = <XWing as hpke::Kem>::PublicKey;
 pub type PrivateKey = <XWing as hpke::Kem>::PrivateKey;
@@ -32,10 +31,8 @@ pub enum EntryError {
     InvalidEncappedKey,
     #[error(transparent)]
     Hpke(#[from] hpke::HpkeError),
-    #[error("IO error: {0}")]
-    Io(#[from] std::io::Error),
-    #[error("UTF-8 error: {0}")]
-    Utf8(#[from] std::string::FromUtf8Error),
+    #[error(transparent)]
+    Payload(#[from] payload::PayloadError),
 }
 
 pub fn generate_keypair() -> (PrivateKey, PublicKey) {
@@ -60,28 +57,12 @@ pub fn parse_public_key(bytes: &[u8]) -> Result<PublicKey, EntryError> {
     PublicKey::from_bytes(bytes).map_err(|_| EntryError::InvalidPublicKey)
 }
 
-fn compress(input: &[u8]) -> Result<Zeroizing<Vec<u8>>, EntryError> {
-    let compress_reader = brotli::CompressorReader::new(input, 4096, 11, 22);
-    let buf: Vec<u8> = std::io::BufReader::new(compress_reader)
-        .bytes()
-        .collect::<Result<Vec<u8>, _>>()
-        .map_err(EntryError::Io)?;
-    Ok(Zeroizing::new(buf))
-}
-
-fn decompress(compressed: &[u8]) -> Result<Zeroizing<Vec<u8>>, EntryError> {
-    let mut decoder = brotli::Decompressor::new(compressed, 4096);
-    let mut buf = Vec::new();
-    decoder.read_to_end(&mut buf).map_err(EntryError::Io)?;
-    Ok(Zeroizing::new(buf))
-}
-
 pub fn encode_body(
     public_key: &PublicKey,
     plaintext: &str,
     symmetric_key: &SymmetricKey,
 ) -> Result<Vec<u8>, EntryError> {
-    let compressed = compress(plaintext.as_bytes())?;
+    let compressed = payload::encode(plaintext)?;
     let psk = PskBundle::new(symmetric_key.as_slice(), PSK_ID)?;
     let mode = OpModeS::Psk(psk);
     let (encapped_key, ciphertext) = single_shot_seal::<ChaCha20Poly1305, KdfTurboShake128, XWing>(
@@ -125,11 +106,7 @@ pub fn decode_body(
         )?,
     );
 
-    let mut decompressed = decompress(&plaintext)?;
-    let raw = std::mem::take(&mut *decompressed);
-    Ok(Zeroizing::from(
-        String::from_utf8(raw).map_err(EntryError::Utf8)?,
-    ))
+    Ok(payload::decode(&plaintext)?)
 }
 
 #[cfg(test)]

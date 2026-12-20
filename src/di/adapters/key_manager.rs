@@ -1,13 +1,12 @@
 use crate::{
-    crypto::{PrivateKeyError, decrypt_private_key},
+    crypto::decrypt_private_key,
     entry::{
-        PrivateKeys, PublicKey,
+        PrivateKeys, PublicKey, SymmetricKey,
         key_manager::{DiariaKeyManager, KeyError},
         repository::DiariaMetaRepository,
-        version01::{self, SymmetricKey},
-        version02,
+        version01, version02,
     },
-    manifest::{Manifest, ManifestError},
+    manifest::{Manifest, ManifestError, VaultVersion},
     util::password::PasswordService,
 };
 use zeroize::Zeroizing;
@@ -25,19 +24,9 @@ impl FsKeyManager {
         Self { repo, password }
     }
 
-    fn decrypt_key(password: &str, raw: &[u8]) -> Result<Zeroizing<Vec<u8>>, KeyError> {
-        decrypt_private_key(password, raw).map_err(|e| match e {
-            PrivateKeyError::Decryption => KeyError::Decryption,
-            PrivateKeyError::CipherInit => KeyError::CipherInit,
-        })
-    }
-
     fn load_v1_private_key(password: &str, raw: &[u8]) -> Result<Zeroizing<[u8; 56]>, KeyError> {
-        let decrypted = Self::decrypt_key(password, raw)?;
-        let mut private_key = Zeroizing::new([0u8; 56]);
-        let slice = decrypted.get(..56).ok_or(KeyError::InvalidKeyData)?;
-        private_key.copy_from_slice(slice);
-        Ok(private_key)
+        let decrypted = decrypt_private_key(password, raw)?;
+        version01::parse_private_key(&decrypted).ok_or(KeyError::InvalidKeyData)
     }
 }
 
@@ -55,23 +44,22 @@ impl DiariaKeyManager for FsKeyManager {
 
     fn load_public_key(&self) -> Result<PublicKey, KeyError> {
         match self.load_manifest_version()? {
-            v if v == u32::from(version01::VERSION) => {
+            VaultVersion::V1 => {
                 let key_bytes = self.repo.fetch_public_key_raw().map_err(|_| KeyError::Io)?;
                 let key =
-                    x448::PublicKey::from_bytes(&key_bytes).ok_or(KeyError::InvalidKeyData)?;
+                    version01::parse_public_key(&key_bytes).ok_or(KeyError::InvalidKeyData)?;
                 Ok(PublicKey::V1(key))
             }
-            v if v == u32::from(version02::VERSION) => {
+            VaultVersion::V2 => {
                 let key_bytes = self.repo.fetch_public_key_raw().map_err(|_| KeyError::Io)?;
                 let key = version02::parse_public_key(&key_bytes)
                     .map_err(|_| KeyError::InvalidKeyData)?;
                 Ok(PublicKey::V2(Box::new(key)))
             }
-            _ => Err(KeyError::InvalidKeyData),
         }
     }
 
-    fn load_manifest_version(&self) -> Result<u32, ManifestError> {
+    fn load_manifest_version(&self) -> Result<VaultVersion, ManifestError> {
         let raw = self
             .repo
             .fetch_manifest_raw()
@@ -83,23 +71,20 @@ impl DiariaKeyManager for FsKeyManager {
     fn load_private_keys(&self) -> Result<PrivateKeys, KeyError> {
         let password = self.password.get_password();
         match self.load_manifest_version()? {
-            v if v == u32::from(version01::VERSION) => {
+            VaultVersion::V1 => {
                 let raw = self
                     .repo
                     .fetch_private_key_raw()
                     .map_err(|_| KeyError::Io)?;
                 let key = Self::load_v1_private_key(password.as_str(), &raw)?;
-                Ok(PrivateKeys {
-                    v1: Some(key),
-                    v2: None,
-                })
+                Ok(PrivateKeys::V1(key))
             }
-            v if v == u32::from(version02::VERSION) => {
+            VaultVersion::V2 => {
                 let raw = self
                     .repo
                     .fetch_private_key_raw()
                     .map_err(|_| KeyError::Io)?;
-                let decrypted = Self::decrypt_key(password.as_str(), &raw)?;
+                let decrypted = decrypt_private_key(password.as_str(), &raw)?;
                 let key = version02::parse_private_key(&decrypted)
                     .map_err(|_| KeyError::InvalidKeyData)?;
 
@@ -107,16 +92,18 @@ impl DiariaKeyManager for FsKeyManager {
                     .repo
                     .fetch_legacy_private_key_raw()
                     .map_err(|_| KeyError::Io)?;
-                let v1 = match legacy {
+                let legacy_v1 = match legacy {
                     Some(legacy_raw) => {
                         Some(Self::load_v1_private_key(password.as_str(), &legacy_raw)?)
                     }
                     None => None,
                 };
 
-                Ok(PrivateKeys { v1, v2: Some(key) })
+                Ok(PrivateKeys::V2 {
+                    v2: Box::new(key),
+                    legacy_v1,
+                })
             }
-            _ => Err(KeyError::InvalidKeyData),
         }
     }
 }
@@ -239,7 +226,7 @@ mod tests {
         let km = FsKeyManager::new(Box::new(repo), Box::new(password));
         assert_eq!(
             km.load_manifest_version().expect("fixture manifest parses"),
-            1
+            VaultVersion::V1
         );
         let public_key = km.load_public_key().expect("fixture public key parses");
         let PublicKey::V1(public_key) = public_key else {
@@ -252,8 +239,7 @@ mod tests {
         let private_keys = km
             .load_private_keys()
             .expect("fixture private key decrypts with password");
-        assert!(private_keys.v1.is_some());
-        assert!(private_keys.v2.is_none());
+        assert!(matches!(private_keys, PrivateKeys::V1(_)));
 
         let decoded = crate::entry::decode(&private_keys, CIPHERTEXT, &symmetric_key)
             .expect("fixture entry decodes");

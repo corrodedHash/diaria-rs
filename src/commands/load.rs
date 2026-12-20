@@ -69,7 +69,7 @@ mod tests {
         let mut key_manager = MockDiariaKeyManager::new();
         key_manager
             .expect_load_manifest_version()
-            .returning(|| Ok(1));
+            .returning(|| Ok(crate::manifest::VaultVersion::V1));
         key_manager
             .expect_load_symmetric_key()
             .returning(move || Ok(salt));

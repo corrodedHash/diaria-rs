@@ -24,10 +24,10 @@ impl Command {
     }
 
     pub fn execute(&self) -> Result<(), Box<dyn std::error::Error>> {
-        self.key_manager.load_manifest_version()?;
+        let version = self.key_manager.load_manifest_version()?;
 
         let salt = self.key_manager.load_symmetric_key()?;
-        let private_key = self.key_manager.load_private_key()?;
+        let private_keys = self.key_manager.load_private_keys(version)?;
         let now = Local::now();
 
         let time_offsets = [1, 7, 30, 365, 365 * 2, 365 * 4, 365 * 8, 365 * 16]
@@ -44,7 +44,7 @@ impl Command {
                     && name_str.contains(&date_str)
                 {
                     let data = self.repository.read_entry(path)?;
-                    let plaintext = decode(&private_key, &data, &salt)?;
+                    let plaintext = decode(&private_keys, &data, &salt)?;
                     let message = Zeroizing::from(format!(
                         "=== Entry from {} ===\n{}\n",
                         date_str,
@@ -63,10 +63,11 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
-    use crate::entry::encode;
     use crate::entry::key_manager::MockDiariaKeyManager;
     use crate::entry::repository::MockDiariaEntryRepository;
-    use crate::entry::version01::{SymmetricKey, generate_keypair};
+    use crate::entry::version01::generate_keypair;
+    use crate::entry::{PrivateKeys, PublicKey, SymmetricKey, encode};
+    use crate::manifest::VaultVersion;
     use crate::util::stdout_printer::MockUserOutput;
     use std::path::PathBuf;
 
@@ -80,7 +81,8 @@ mod tests {
         let (private_key, public_key) = generate_keypair();
         let salt: SymmetricKey = [7u8; 32];
 
-        let encoded = encode(&public_key, MATCHING_PLAINTEXT, &salt).expect("encode");
+        let encoded =
+            encode(&PublicKey::V1(public_key), MATCHING_PLAINTEXT, &salt).expect("encode");
 
         // A filename containing the %Y-%m-%d of seven days ago — one of the
         // fixed summary offsets. The other date (year 2000) is decades before
@@ -103,14 +105,13 @@ mod tests {
         let mut key_manager = MockDiariaKeyManager::new();
         key_manager
             .expect_load_manifest_version()
-            .returning(|| Ok(1));
+            .returning(|| Ok(VaultVersion::V1));
         key_manager
             .expect_load_symmetric_key()
             .returning(move || Ok(salt));
-        let private_key_bytes = *private_key.as_bytes();
         key_manager
-            .expect_load_private_key()
-            .returning(move || Ok(Zeroizing::new(private_key_bytes)));
+            .expect_load_private_keys()
+            .returning(move |_| Ok(PrivateKeys::V1(Zeroizing::new(*private_key.as_bytes()))));
 
         // Exactly one print, and it must carry the matching entry's plaintext.
         let mut user_output = MockUserOutput::new();

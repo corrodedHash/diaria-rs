@@ -34,6 +34,7 @@ enum Commands {
         #[arg(short = 'd', long)]
         directory: PathBuf,
     },
+    Migrate,
     Dump {
         #[arg(short = 'd', long)]
         directory: Option<PathBuf>,
@@ -63,6 +64,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Add { input } => Di::add().execute(input.as_deref()),
         Commands::Read { filename } => Di::read().execute(filename.as_deref()),
         Commands::Load { directory } => Di::load().execute(&directory),
+        Commands::Migrate => Di::migrate().execute(),
         Commands::Dump { directory } => Di::dump().execute(directory),
         Commands::Sync => Di::sync().execute(),
         Commands::Summarize => Di::summarize().execute(),

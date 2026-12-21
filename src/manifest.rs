@@ -14,27 +14,61 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// The vault format versions this binary knows how to handle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VaultVersion {
+    V1,
+    V2,
+}
+
+impl VaultVersion {
+    pub const CURRENT: Self = Self::V2;
+
+    pub const fn number(self) -> u32 {
+        match self {
+            Self::V1 => 1,
+            Self::V2 => 2,
+        }
+    }
+
+    const fn from_u32(version: u32) -> Result<Self, ManifestError> {
+        match version {
+            1 => Ok(Self::V1),
+            2 => Ok(Self::V2),
+            other => Err(ManifestError::UnknownVersion(other)),
+        }
+    }
+}
+
 /// The format version this binary writes and considers current.
-pub const CURRENT_VERSION: u32 = 1;
+pub const CURRENT_VERSION: u32 = VaultVersion::CURRENT.number();
+
+#[derive(Serialize, Deserialize)]
+struct ManifestFile {
+    version: u32,
+}
 
 /// Contents of `manifest.toml`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Manifest {
-    pub version: u32,
+    pub version: VaultVersion,
 }
 
 impl Manifest {
     /// A manifest describing the current format version.
     pub const fn current() -> Self {
         Self {
-            version: CURRENT_VERSION,
+            version: VaultVersion::CURRENT,
         }
     }
 
     #[allow(clippy::expect_used)]
     pub fn to_toml(self) -> String {
         // Serializing a one-field struct to a documented format cannot fail.
-        toml::to_string(&self).expect("manifest serialization is infallible")
+        toml::to_string(&ManifestFile {
+            version: self.version.number(),
+        })
+        .expect("manifest serialization is infallible")
     }
 
     /// Parse and validate raw manifest bytes, yielding the vault's version.
@@ -44,13 +78,9 @@ impl Manifest {
     /// understand.
     pub fn parse(bytes: &[u8]) -> Result<Self, ManifestError> {
         let text = std::str::from_utf8(bytes).map_err(|_| ManifestError::Malformed)?;
-        let manifest: Self = toml::from_str(text).map_err(|_| ManifestError::Malformed)?;
-
-        if manifest.version == 0 || manifest.version > CURRENT_VERSION {
-            return Err(ManifestError::UnknownVersion(manifest.version));
-        }
-
-        Ok(manifest)
+        let manifest: ManifestFile = toml::from_str(text).map_err(|_| ManifestError::Malformed)?;
+        let version = VaultVersion::from_u32(manifest.version)?;
+        Ok(Self { version })
     }
 }
 
@@ -84,7 +114,13 @@ mod tests {
         let toml = manifest.to_toml();
         let parsed = Manifest::parse(toml.as_bytes()).expect("current manifest parses");
         assert_eq!(parsed, manifest);
-        assert_eq!(parsed.version, CURRENT_VERSION);
+        assert_eq!(parsed.version.number(), CURRENT_VERSION);
+    }
+
+    #[test]
+    fn accepts_v1_manifest() {
+        let parsed = Manifest::parse(b"version = 1\n").expect("v1 manifest parses");
+        assert_eq!(parsed.version, VaultVersion::V1);
     }
 
     #[test]

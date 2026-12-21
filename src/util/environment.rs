@@ -18,7 +18,7 @@ pub struct SystemEnvironment;
 
 #[allow(
     clippy::disallowed_methods,
-    reason = "environment adapter is the single production gateway to process env vars"
+    reason = "SystemEnvironment is the adapter for the Environment port; vault repository XDG lookup has its own narrow allowance"
 )]
 impl Environment for SystemEnvironment {
     fn get(&self, key: &str) -> Option<String> {

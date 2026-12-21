@@ -18,7 +18,7 @@ main.rs (CLI boundary)
 | Area | Responsibility | Must not do |
 | --- | --- | --- |
 | `src/main.rs` | Parse clap args, dispatch to `Di::xxx().execute()`, print errors via `Display` | Contain business logic or construct adapters |
-| `src/commands/**` | Orchestrate a subcommand through injected traits, format user-facing results | Direct OS I/O, process spawning, env/clock/random access, printing, constructing concrete adapters |
+| `src/commands/**` | Orchestrate a subcommand through injected traits, format user-facing results | Direct OS I/O, process spawning, env/clock access, ad-hoc randomness (sanctioned crypto key generators excepted), printing, constructing concrete adapters |
 | `src/entry/**`, `src/manifest.rs`, `src/crypto.rs` | Entry envelope/version codecs, manifest version rules, key derivation, raw vault bytes vs key semantics | Read free-form crypto parameters from disk, mutate an existing entry version codec |
 | `src/util/**` | Port traits (all `#[mockall::automock]`) plus their production adapters | Leak concrete adapter details into command code |
 | `src/di.rs` | The only production composition root; choose concrete adapters and wire `Command::new(...)` | Be bypassed by commands for production dependencies |
@@ -31,22 +31,26 @@ Tests bypass `di.rs` and pass mocks straight into `Command::new(...)`.
    Every command field is `Box<dyn Trait>`, constructed through
    `Command::new(...)` and wired in `src/di.rs`. Commands never reference
    `Real*`, `System*`, `Terminal*`, `DiariaFsRepository`, or `FsKeyManager`.
-   *Enforced by `tests/architecture.rs` (name check in command production code).*
+   *Enforced by `tests/architecture.rs` (syn AST scan of production code,
+   excluding `#[cfg(test)]` modules and non-code text).*
 
 2. **Commands are pure orchestration.**
    Production code under `src/commands/**` must not call:
    - filesystem APIs (`std::fs`, `Path::exists`, etc.) — use `FileSystem` or the
-     owning repository method;
+     owning repository method (including `entries_dir()` for vault layout);
    - process/env APIs (`std::process`, `std::env`) — use `GitRunner` /
      `Environment`;
-   - wall-clock APIs (`chrono::Local::now`, `Utc::now`, `SystemTime::now`) —
-     use `Clock`;
+   - wall-clock APIs (`chrono::Local::now`, `Utc::now`, `SystemTime::now`,
+     `Instant::now`) — use `Clock`;
    - randomness (`rand::*`) — keep it in `crypto` domain helpers or an injected
-     port;
+     port. Crypto key-material generation (`crypto::generate_random_bytes`,
+     `version01::generate_keypair`) is the sanctioned domain exception commands
+     may call directly; never call `rand` from a command;
    - print macros (`println!`, `eprintln!`, `print!`, `eprint!`) — use
      `UserOutput`.
    *Enforced by `clippy.toml` (`disallowed-methods` + `clippy::disallowed_methods`)
-   and `tests/architecture.rs` (token scan). Adapters are the only places with
+   as a best-effort boundary over common method paths; aliases, re-exports, and
+   other entry points still rely on review. Adapters are the only places with
    narrow `#[allow(clippy::disallowed_methods, reason = "...")]` blocks.*
 
 3. **Every side-effecting capability is behind a port.**
@@ -56,16 +60,20 @@ Tests bypass `di.rs` and pass mocks straight into `Command::new(...)`.
    Port traits are object-safe, take `&self`, return owned (and `Zeroizing`
    where secret) data, and are `#[mockall::automock]`-generated. Real adapters
    own all direct I/O, terminal, process, environment, and wall-clock access.
-   Vault layout details (`.git` presence, `entries/` naming, key/manifest files)
-   belong to repository adapters, not commands.
+   Vault layout details (`.git` presence, `entries/` naming and path,
+   key/manifest files) belong to repository adapters, not commands:
+   `DiariaMetaRepository` exposes `entries_dir()` and `git_sync_configured()`
+   so commands never assemble vault paths themselves.
 
 4. **Command shape and registration are fixed.**
    Each registered subcommand in `src/commands.rs` has a module containing
    `pub struct Command`, `pub fn new(...)`, `pub fn execute(...)`, and inline
-   `#[cfg(test)] mod tests`. Register a new command in `src/commands.rs`,
-   `src/di.rs`, and `src/main.rs`.
-   *Shape/tests enforced by `tests/architecture.rs`; registration completeness
-   is checked by the `match` in `main.rs` plus review.*
+   `#[cfg(test)] mod tests` with at least one `#[test]` function. It is
+   re-exported as `Cmd<Name>`, has a `Di::<name>()` factory returning that
+   alias, a `Commands::<Name>` variant, and a dispatch arm calling
+   `Di::<name>()`. Register a new command in `src/commands.rs`, `src/di.rs`,
+   and `src/main.rs`.
+   *Shape, tests, and registration enforced by `tests/architecture.rs`.*
 
 5. **Lint policy is deliberate.**
    `Cargo.toml` denies `unwrap_used`, `expect_used`, `panic`, `todo`,
@@ -102,11 +110,12 @@ Tests bypass `di.rs` and pass mocks straight into `Command::new(...)`.
 
 | Rule | Mechanism |
 | --- | --- |
-| No direct fs/env/process/clock/random in generic code | `clippy.toml` `disallowed-methods` + `clippy::disallowed_methods = "deny"` in `Cargo.toml` |
+| No direct fs/env/process/clock/random method calls in generic code | `clippy.toml` `disallowed-methods` + `clippy::disallowed_methods = "deny"` in `Cargo.toml` (best-effort method-path coverage) |
 | No stdout/stderr/unwrap/expect/panic/indexing/as casts | `[lints.clippy]` in `Cargo.toml` |
 | Every lint suppression explains why | `allow_attributes_without_reason = "deny"` |
-| Commands don't bypass ports, use concrete adapters, or blanket-allow | `tests/architecture.rs` |
-| Every command has standard shape + unit tests | `tests/architecture.rs` |
+| Commands don't reference concrete adapters or add module-level inner attributes | `tests/architecture.rs` (syn AST over production code) |
+| Every command has standard shape, real `#[test]` functions, and registration in `commands.rs`/`di.rs`/`main.rs` | `tests/architecture.rs` |
+| Vault layout stays in repository adapters | `DiariaMetaRepository` port methods, adapter tests, review |
 | Format/manifest compat and key security | Unit tests, `end_to_end/` fixtures, review |
 
 ## How to add things
@@ -157,10 +166,12 @@ These are deliberate next steps, not violations of the current rules:
 - **Inject `Environment` into the vault repository.** `DiariaFsRepository`
   reads `XDG_DATA_HOME` directly for the relative-path warning; routing that
   through `Environment` makes base-directory resolution unit-testable.
-- **Inject randomness/vault provisioning for `init`.** `init` still calls
-  `crypto::generate_random_bytes` and `generate_keypair` directly. Extracting a
-  domain `VaultProvisioner`/`KeyMaterial` service would make key generation
-  deterministic under a fake port and keep `init` purely orchestration.
+- **Inject randomness/vault provisioning for `init`.** `init` calls the
+  sanctioned crypto domain helpers `crypto::generate_random_bytes` and
+  `version01::generate_keypair` directly. Extracting a domain
+  `VaultProvisioner`/`KeyMaterial` service would make key generation
+  deterministic under a fake port and keep `init` purely orchestration, but
+  the direct crypto-helper calls are an accepted domain exception today.
 - **Route global console/UI state through ports.** `stats` toggles
   `console::set_colors_enabled` globally; a display/console configuration port
   or output formatter would keep rendering testable without process-global state.

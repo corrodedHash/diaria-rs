@@ -2,7 +2,7 @@ use std::process::Command;
 
 #[allow(
     clippy::needless_lifetimes,
-    reason = "object-safe trait method over borrowed argument slices"
+    reason = "mockall::automock requires an explicit lifetime on the inner borrowed argument slice"
 )]
 #[mockall::automock]
 pub trait GitRunner {
@@ -12,15 +12,11 @@ pub trait GitRunner {
 pub struct RealGitRunner;
 
 #[allow(
-    clippy::needless_lifetimes,
-    reason = "object-safe trait method over borrowed argument slices"
-)]
-#[allow(
     clippy::disallowed_methods,
-    reason = "git runner adapter is the single production process-spawning boundary"
+    reason = "RealGitRunner is the adapter that spawns git for the sync workflow"
 )]
 impl GitRunner for RealGitRunner {
-    fn run<'a>(&self, args: &[&'a str]) -> Result<(), Box<dyn std::error::Error>> {
+    fn run(&self, args: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
         Command::new("git").args(args).status()?;
         Ok(())
     }

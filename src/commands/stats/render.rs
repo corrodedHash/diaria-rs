@@ -24,14 +24,7 @@ pub fn year_block(
     let _ = writeln!(block, "{}", year_header_line(year, n_weeks));
     let _ = writeln!(block, "{}", month_header_line(year, n_weeks));
     for weekday in &WEEKDAY_LIST {
-        let data = weekday_line(
-            index,
-            heatmap,
-            Year(u32::try_from(year).unwrap_or(0)),
-            *weekday,
-            n_weeks,
-            today,
-        );
+        let data = weekday_line(index, heatmap, year, *weekday, n_weeks, today);
         let _ = writeln!(block, "{weekday} {data}");
     }
     block
@@ -47,21 +40,15 @@ pub(super) fn year_header_line(year: i32, n_weeks: usize) -> String {
 }
 
 pub(super) fn month_header_line(year: i32, n_weeks: usize) -> String {
-    let ranges = month_week_ranges(year, u32::try_from(n_weeks).unwrap_or(u32::MAX));
+    let ranges = month_week_ranges(year, n_weeks);
     let total_width = n_weeks * 3;
     let mut line = String::new();
-    for (i, abbr) in MONTH_ABBR.iter().enumerate() {
-        let Some(&(first_week, last_week)) = ranges.get(i) else {
-            continue;
-        };
+    for (abbr, &(first_week, last_week)) in MONTH_ABBR.iter().zip(ranges.iter()) {
         if first_week > last_week {
             continue;
         }
-        let midpoint = u32::midpoint(first_week, last_week);
-        let pos = usize::try_from(midpoint)
-            .unwrap_or(0)
-            .saturating_sub(1)
-            .saturating_mul(3);
+        let midpoint = usize::midpoint(first_week, last_week);
+        let pos = midpoint.saturating_sub(1).saturating_mul(3);
         let start = if pos + abbr.len() > total_width {
             total_width.saturating_sub(abbr.len())
         } else {
@@ -81,17 +68,18 @@ pub(super) fn month_header_line(year: i32, n_weeks: usize) -> String {
 fn weekday_line(
     index: &YearWeekdayIndex,
     heatmap: &Heatmap,
-    year: Year,
+    year: i32,
     weekday: Weekday,
     n_weeks: usize,
     today: NaiveDate,
 ) -> String {
-    let line = index.get(&(year, weekday)).unwrap_or(&[0u32; MAX_WEEKS]);
-    let year_number = i32::try_from(year.0).unwrap_or(i32::MAX);
+    let line = index
+        .get(&(Year(year), weekday))
+        .unwrap_or(&[0u32; MAX_WEEKS]);
     let mut output = String::new();
     for week_num in 1..=n_weeks {
         let week_idx = week_num - 1;
-        if !super::index::cell_belongs_to_year(year_number, week_idx, weekday) {
+        if !super::index::cell_belongs_to_year(year, week_idx, weekday) {
             output.push_str("   ");
             continue;
         }
@@ -99,7 +87,7 @@ fn weekday_line(
         if let Some((bg, fg, text)) = heatmap.cell(count) {
             let _ = write!(output, "{}", console::style(text).bg(bg).fg(fg));
         } else {
-            let cell_date = super::index::cell_date(year_number, week_idx, weekday);
+            let cell_date = super::index::cell_date(year, week_idx, weekday);
             if cell_date > today && cell_date.year() == today.year() {
                 output.push_str("   ");
             } else {

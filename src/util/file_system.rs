@@ -14,7 +14,7 @@ pub struct RealFileSystem;
 
 #[allow(
     clippy::disallowed_methods,
-    reason = "filesystem adapter owns all direct filesystem access for the process"
+    reason = "RealFileSystem is the adapter for the general-purpose FileSystem port; vault repository I/O has its own narrow allowance"
 )]
 impl FileSystem for RealFileSystem {
     fn read_to_string(&self, path: &Path) -> std::io::Result<Zeroizing<String>> {

@@ -4,7 +4,7 @@ use crate::{
     util::password::PasswordService,
 };
 use chacha20poly1305::{
-    XChaCha20Poly1305,
+    Key, XChaCha20Poly1305,
     aead::{Aead, KeyInit},
 };
 use zeroize::Zeroizing;
@@ -26,9 +26,6 @@ pub enum KeyError {
     /// Key data has an unexpected format or length.
     #[error("invalid key data")]
     InvalidKeyData,
-    /// The AEAD cipher could not be initialised (should not happen).
-    #[error("failed to initialise cipher")]
-    CipherInit,
 }
 
 pub struct FsKeyManager {
@@ -92,8 +89,7 @@ impl DiariaKeyManager for FsKeyManager {
         let password = self.password.get_password();
         let encryption_key = derive_key_from_password(&password, &cipher_key.salt);
 
-        let cipher = XChaCha20Poly1305::new_from_slice(&*encryption_key)
-            .map_err(|_| KeyError::CipherInit)?;
+        let cipher = XChaCha20Poly1305::new(&Key::from(*encryption_key));
 
         let decrypted = Zeroizing::new(
             cipher

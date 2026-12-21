@@ -18,6 +18,20 @@ pub enum AddError {
     EmptyEntry,
 }
 
+#[allow(
+    clippy::as_conversions,
+    reason = "display-only floating-point size and percentage normalization"
+)]
+fn display_metrics(new_size: u64, total: usize, n_larger: usize) -> (f64, f64) {
+    let size_kb = new_size as f64 / 1024.0;
+    let pct = if total == 0 {
+        0.0
+    } else {
+        (total.saturating_sub(n_larger)) as f64 / total as f64 * 100.0
+    };
+    (size_kb, pct)
+}
+
 pub struct Command {
     repository: Box<dyn DiariaEntryRepository>,
     key_manager: Box<dyn DiariaKeyManager>,
@@ -82,26 +96,16 @@ impl Command {
         let n_larger = existing_sizes.iter().filter(|&&s| s > new_size).count();
         let total = existing_sizes.len();
 
+        let (size_kb, pct) = display_metrics(new_size, total, n_larger);
         let mut msg = format!("Created entry: {entry_id}");
         let _ = write!(
             msg,
             "\nStats: {word_count} words, {paragraph_count} paragraphs"
         );
-
-        #[allow(
-            clippy::as_conversions,
-            reason = "display-only floating-point percentage normalization"
-        )]
-        let size_kb = new_size as f64 / 1024.0;
         let _ = write!(msg, "\nEncrypted size: {size_kb:.1} KB");
         if total == 0 {
             let _ = write!(msg, " — only entry");
         } else {
-            #[allow(
-                clippy::as_conversions,
-                reason = "display-only floating-point percentage normalization"
-            )]
-            let pct = (total.saturating_sub(n_larger)) as f64 / total as f64 * 100.0;
             let _ = write!(
                 msg,
                 " — larger than {pct:.0}% of entries ({n_larger} larger)"

@@ -81,13 +81,11 @@ fn michelson_contrast(color_1: &colorgrad::Color, color_2: &colorgrad::Color) ->
 }
 
 fn pick_foreground(background: &colorgrad::Color) -> console::Color {
-    let candidates = [Color::new(0., 0., 0., 1.), Color::new(1., 1., 1., 1.)];
-    let fallback = Color::new(0., 0., 0., 1.);
-    let chosen = candidates
-        .iter()
-        .max_by(|x, y| {
-            michelson_contrast(x, background).total_cmp(&michelson_contrast(y, background))
-        })
-        .unwrap_or(&fallback);
-    to_console_color(chosen)
+    let black = Color::new(0., 0., 0., 1.);
+    let white = Color::new(1., 1., 1., 1.);
+    if michelson_contrast(&white, background) >= michelson_contrast(&black, background) {
+        to_console_color(&white)
+    } else {
+        to_console_color(&black)
+    }
 }

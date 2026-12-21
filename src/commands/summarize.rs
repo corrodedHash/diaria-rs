@@ -1,8 +1,18 @@
+use chrono::NaiveDate;
 use zeroize::Zeroizing;
 
 use crate::entry::{decode, key_manager::DiariaKeyManager, repository::DiariaEntryRepository};
 use crate::util::clock::Clock;
 use crate::util::stdout_printer::UserOutput;
+
+const SUMMARY_OFFSET_DAYS: [i64; 8] = [1, 7, 30, 365, 365 * 2, 365 * 4, 365 * 8, 365 * 16];
+
+/// Summary offsets are calendar-day offsets from `today.date_naive()`, not
+/// elapsed 24-hour durations. Subtracting durations from a zoned timestamp
+/// could shift the selected calendar date across a DST transition.
+fn summary_dates(today: NaiveDate) -> [NaiveDate; 8] {
+    SUMMARY_OFFSET_DAYS.map(|days| today - chrono::Duration::days(days))
+}
 
 pub struct Command {
     repository: Box<dyn DiariaEntryRepository>,
@@ -33,13 +43,9 @@ impl Command {
         let private_key = self.key_manager.load_private_key()?;
         let today = self.clock.now().date_naive();
 
-        let time_offsets = [1, 7, 30, 365, 365 * 2, 365 * 4, 365 * 8, 365 * 16]
-            .map(chrono::Duration::days)
-            .map(|x| today - x);
-
         let entries = self.repository.list_entries();
-        for offset in time_offsets {
-            let date_str = offset.format("%Y-%m-%d").to_string();
+        for offset_date in summary_dates(today) {
+            let date_str = offset_date.format("%Y-%m-%d").to_string();
 
             for path in &entries {
                 if let Some(name) = path.file_name()
@@ -138,5 +144,38 @@ mod tests {
         )
         .execute()
         .expect("summarize should succeed");
+    }
+
+    #[test]
+    fn summary_dates_are_calendar_day_offsets_across_year_and_dst_boundaries() {
+        let new_year = NaiveDate::from_ymd_opt(2026, 1, 1).expect("valid date");
+        let [one_day, seven_days, thirty_days, year, ..] = super::summary_dates(new_year);
+        assert_eq!(
+            one_day,
+            NaiveDate::from_ymd_opt(2025, 12, 31).expect("valid date")
+        );
+        assert_eq!(
+            seven_days,
+            NaiveDate::from_ymd_opt(2025, 12, 25).expect("valid date")
+        );
+        assert_eq!(
+            thirty_days,
+            NaiveDate::from_ymd_opt(2025, 12, 2).expect("valid date")
+        );
+        assert_eq!(
+            year,
+            NaiveDate::from_ymd_opt(2025, 1, 1).expect("valid date")
+        );
+
+        let around_dst = NaiveDate::from_ymd_opt(2026, 3, 30).expect("valid date");
+        let [dst_one, dst_seven, ..] = super::summary_dates(around_dst);
+        assert_eq!(
+            dst_one,
+            NaiveDate::from_ymd_opt(2026, 3, 29).expect("valid date")
+        );
+        assert_eq!(
+            dst_seven,
+            NaiveDate::from_ymd_opt(2026, 3, 23).expect("valid date")
+        );
     }
 }

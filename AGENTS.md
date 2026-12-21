@@ -59,20 +59,31 @@ Real adapters (`Real*`, `System*`, `Terminal*`, `DiariaFsRepository`,
 `FsKeyManager`) may touch the OS; commands may not.
 
 Never call `std::env`, `std::fs`, `std::process`, `chrono::Local::now`,
-`Utc::now`, `rand::*`, or `println!`/`eprintln!` directly from command logic —
-go through the injected trait so tests stay deterministic. The same applies to
-referencing concrete adapter types from command production code.
+`Utc::now`, `std::time::Instant::now`, `rand::*`, or `println!`/`eprintln!`
+directly from command logic — go through the injected trait so tests stay
+deterministic. Crypto key-material generation via
+`crypto::generate_random_bytes` and `version01::generate_keypair` is the
+sanctioned domain exception commands may call; `rand::*` itself is never called
+from commands. The same applies to referencing concrete adapter types from
+command production code, and commands must use repository port methods (e.g.
+`entries_dir()`, `git_sync_configured()`) instead of assembling vault paths.
 
 These rules are linted, not just documented:
 
-- `clippy.toml` + `clippy::disallowed_methods = "deny"` ban direct fs/env/
-  process/clock/random APIs outside adapters (adapters carry a narrow
-  `#[allow(clippy::disallowed_methods, reason = "...")]`).
+- `clippy.toml` + `clippy::disallowed_methods = "deny"` ban common direct
+  fs/env/process/clock/random method paths outside adapters, including
+  fs/path escape hatches (`canonicalize`, `copy`, `rename`, `OpenOptions`,
+  `try_exists`, etc.) and process spawn helpers. This is a best-effort
+  boundary over method paths — aliases or re-exports still rely on review.
+  Adapters carry a narrow `#[allow(clippy::disallowed_methods, reason = "...")]`.
 - `clippy::allow_attributes_without_reason = "deny"` requires every suppression
   to explain why. Module-level `#![allow(...)]` is forbidden in command
   production code; put test allowances inside `mod tests`.
-- `tests/architecture.rs` checks commands don't bypass ports, don't reference
-  concrete adapters, and keep the standard command shape + unit tests.
+- `tests/architecture.rs` parses command production code with `syn` (excluding
+  `#[cfg(test)]` modules) to reject concrete adapter references and
+  module-level inner attributes, and verifies every registered command has the
+  standard shape, real `#[test]` functions, a `Di::<name>()` factory, and
+  dispatch registration across `src/commands.rs`, `src/di.rs`, `src/main.rs`.
 
 To add or change a command's dependencies:
 
@@ -100,8 +111,9 @@ Register a new command in three places:
 3. `src/main.rs` — add a `Commands::Name` variant to the clap `Subcommand` enum
    and a match arm in `run()`.
 
-`tests/architecture.rs` verifies the shape and presence of unit tests for every
-command registered in `src/commands.rs`.
+`tests/architecture.rs` verifies shape, actual `#[test]` functions, and
+registration completeness across `src/commands.rs`, `src/di.rs`, and
+`src/main.rs` for every registered command.
 
 ### CLI (`src/main.rs`)
 
@@ -125,10 +137,10 @@ Resolved via `xdg::BaseDirectories::with_prefix("diaria")` →
 <base>/entries/        # *.diaria entry files, optionally a git repo for sync
 ```
 
-`DiariaMetaRepository` owns key/manifest I/O and vault-level checks (including
-whether `entries/` has git sync configured); `DiariaEntryRepository` owns entry
-listing/reading/writing. `DiariaFsRepository` implements both and is the only
-place that knows these paths.
+`DiariaMetaRepository` owns key/manifest I/O and vault-level layout queries
+(`entries_dir()` and `git_sync_configured()`); `DiariaEntryRepository` owns
+entry listing/reading/writing. `DiariaFsRepository` implements both and is the
+only place that knows these paths.
 
 ### Entry format
 
@@ -210,9 +222,11 @@ with `mise run e2e` (builds first, then `pytest`).
 ## Gotchas
 
 - `tests/architecture.rs` runs as part of `cargo test` and fails if command
-  production code bypasses an injected port, names a concrete adapter, adds a
-  module-level `#![allow]`, or drops its inline test module. Fix the design;
-  don't add an exception to the test without a real architecture reason.
+  production code names a concrete adapter, adds a module-level `#![allow]`,
+  drops its inline test module or `#[test]` functions, or misses registration
+  in `src/commands.rs`, `src/di.rs`, or `src/main.rs`. Direct method/macro bans
+  are enforced by clippy instead. Fix the design; don't add an exception to the
+  test without a real architecture reason.
 - Every `#[allow(...)]` needs a `reason = "..."` or clippy fails. Prefer
   refactoring over suppressing; when the suppression is genuine (an adapter's
   real OS call or a test assertion), keep it narrow.

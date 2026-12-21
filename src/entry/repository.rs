@@ -27,6 +27,7 @@ pub trait DiariaEntryRepository {
 pub trait DiariaMetaRepository {
     fn create_structure(&self);
     fn get_base_dir(&self) -> PathBuf;
+    fn entries_dir(&self) -> PathBuf;
 
     fn store_private_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
     fn store_public_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
@@ -59,7 +60,7 @@ impl DiariaFsRepository {
 )]
 impl DiariaEntryRepository for DiariaFsRepository {
     fn list_entries(&self) -> Vec<PathBuf> {
-        let entries_dir = self.get_base_dir().join("entries");
+        let entries_dir = self.entries_dir();
         fs::read_dir(&entries_dir)
             .ok()
             .map(|entries| {
@@ -79,13 +80,13 @@ impl DiariaEntryRepository for DiariaFsRepository {
     }
 
     fn store_entry(&self, name: &str, entry: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-        let entry_path = self.get_base_dir().join("entries").join(name);
+        let entry_path = self.entries_dir().join(name);
         std::fs::write(&entry_path, entry)?;
         Ok(())
     }
 
     fn list_entry_metadata(&self) -> Vec<EntryMetadata> {
-        let entries_dir = self.get_base_dir().join("entries");
+        let entries_dir = self.entries_dir();
         fs::read_dir(&entries_dir)
             .ok()
             .map(|entries| {
@@ -140,9 +141,12 @@ impl DiariaMetaRepository for DiariaFsRepository {
             .expect("Failed to get base dir")
     }
 
+    fn entries_dir(&self) -> PathBuf {
+        self.get_base_dir().join("entries")
+    }
+
     fn create_structure(&self) {
-        let base_dir = self.get_base_dir();
-        let entries_dir = base_dir.join("entries");
+        let entries_dir = self.entries_dir();
         #[allow(
             clippy::expect_used,
             reason = "vault directory creation failure is fatal for the process"
@@ -151,7 +155,7 @@ impl DiariaMetaRepository for DiariaFsRepository {
     }
 
     fn git_sync_configured(&self) -> bool {
-        self.get_base_dir().join("entries").join(".git").exists()
+        self.entries_dir().join(".git").exists()
     }
 
     fn store_private_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>> {

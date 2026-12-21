@@ -23,7 +23,7 @@ impl Command {
 
     pub fn execute(&self) -> Result<(), Box<dyn std::error::Error>> {
         self.repo.create_structure();
-        let entries_dir = self.repo.get_base_dir().join("entries");
+        let entries_dir = self.repo.entries_dir();
 
         if !self.repo.git_sync_configured() {
             self.user_output
@@ -65,8 +65,8 @@ mod tests {
     fn noop_when_not_a_git_repo() {
         let mut repo = MockDiariaMetaRepository::new();
         repo.expect_create_structure().returning(|| ());
-        repo.expect_get_base_dir()
-            .returning(|| PathBuf::from("/tmp/non_git_vault"));
+        repo.expect_entries_dir()
+            .returning(|| PathBuf::from("/tmp/non_git_vault/entries"));
         repo.expect_git_sync_configured().returning(|| false);
 
         let mut user_output = MockUserOutput::new();
@@ -85,8 +85,8 @@ mod tests {
     fn runs_git_invocations() {
         let mut repo = MockDiariaMetaRepository::new();
         repo.expect_create_structure().returning(|| ());
-        repo.expect_get_base_dir()
-            .returning(|| PathBuf::from("/tmp/git_vault"));
+        repo.expect_entries_dir()
+            .returning(|| PathBuf::from("/tmp/git_vault/entries"));
         repo.expect_git_sync_configured().returning(|| true);
 
         let mut git_runner = MockGitRunner::new();

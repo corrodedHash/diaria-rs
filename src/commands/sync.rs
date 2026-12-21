@@ -25,7 +25,7 @@ impl Command {
         self.repo.create_structure();
         let entries_dir = self.repo.get_base_dir().join("entries");
 
-        if !entries_dir.join(".git").exists() {
+        if !self.repo.git_sync_configured() {
             self.user_output
                 .print(&format!("Not a git repository: {}", entries_dir.display()));
             return Ok(());
@@ -49,35 +49,25 @@ impl Command {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(
+        clippy::expect_used,
+        clippy::unwrap_used,
+        reason = "tests may unwrap/expect"
+    )]
 
     use super::*;
+    use crate::entry::repository::MockDiariaMetaRepository;
     use crate::util::git_runner::MockGitRunner;
     use crate::util::stdout_printer::MockUserOutput;
     use std::path::PathBuf;
 
-    mockall::mock! {
-        pub Repo {}
-        impl DiariaMetaRepository for Repo {
-            fn create_structure(&self);
-            fn get_base_dir(&self) -> PathBuf;
-            fn store_private_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
-            fn store_public_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
-            fn store_symmetric_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
-            fn store_manifest_raw(&self, manifest: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
-            fn fetch_private_key_raw(&self) -> Result<Vec<u8>, Box<dyn std::error::Error>>;
-            fn fetch_public_key_raw(&self) -> Result<Vec<u8>, Box<dyn std::error::Error>>;
-            fn fetch_symmetric_key_raw(&self) -> Result<Vec<u8>, Box<dyn std::error::Error>>;
-            fn fetch_manifest_raw(&self) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>>;
-        }
-    }
-
     #[test]
     fn noop_when_not_a_git_repo() {
-        let mut repo = MockRepo::new();
+        let mut repo = MockDiariaMetaRepository::new();
         repo.expect_create_structure().returning(|| ());
         repo.expect_get_base_dir()
             .returning(|| PathBuf::from("/tmp/non_git_vault"));
+        repo.expect_git_sync_configured().returning(|| false);
 
         let mut user_output = MockUserOutput::new();
         user_output
@@ -88,18 +78,16 @@ mod tests {
         let git_runner = MockGitRunner::new();
 
         let cmd = Command::new(Box::new(repo), Box::new(git_runner), Box::new(user_output));
-        cmd.execute().unwrap();
+        cmd.execute().expect("sync should succeed");
     }
 
     #[test]
     fn runs_git_invocations() {
-        let mut repo = MockRepo::new();
+        let mut repo = MockDiariaMetaRepository::new();
         repo.expect_create_structure().returning(|| ());
         repo.expect_get_base_dir()
             .returning(|| PathBuf::from("/tmp/git_vault"));
-
-        // Create the .git directory so the command proceeds past the check
-        std::fs::create_dir_all("/tmp/git_vault/entries/.git").ok();
+        repo.expect_git_sync_configured().returning(|| true);
 
         let mut git_runner = MockGitRunner::new();
         git_runner
@@ -134,8 +122,6 @@ mod tests {
             .returning(|_| ());
 
         let cmd = Command::new(Box::new(repo), Box::new(git_runner), Box::new(user_output));
-        cmd.execute().unwrap();
-
-        std::fs::remove_dir_all("/tmp/git_vault").ok();
+        cmd.execute().expect("sync should succeed");
     }
 }

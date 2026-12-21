@@ -24,7 +24,10 @@ pub trait PasswordService {
 }
 
 impl PasswordService for TerminalPasswordService {
-    #[allow(clippy::expect_used)]
+    #[allow(
+        clippy::expect_used,
+        reason = "a failed interactive password prompt is unrecoverable here"
+    )]
     fn get_password(&self) -> Zeroizing<String> {
         if let Some(password) = self.environment.get(PASSWORD_ENV) {
             return Zeroizing::from(password);

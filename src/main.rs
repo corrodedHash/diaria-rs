@@ -45,7 +45,10 @@ enum Commands {
 }
 
 fn main() -> ExitCode {
-    #[allow(clippy::print_stderr)]
+    #[allow(
+        clippy::print_stderr,
+        reason = "binary entry point is the single production error-reporting boundary"
+    )]
     if let Err(e) = run() {
         // Print the error's `Display` (its human-facing message) rather than
         // the `Debug` form the default `Termination` impl would use.

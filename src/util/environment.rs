@@ -16,6 +16,10 @@ pub trait Environment {
 /// The real environment, backed by [`std::env::var`].
 pub struct SystemEnvironment;
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "environment adapter is the single production gateway to process env vars"
+)]
 impl Environment for SystemEnvironment {
     fn get(&self, key: &str) -> Option<String> {
         std::env::var(key).ok()

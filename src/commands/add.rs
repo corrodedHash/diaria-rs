@@ -7,7 +7,7 @@ use zeroize::Zeroizing;
 use crate::{
     entry::{encode, key_manager::DiariaKeyManager, repository::DiariaEntryRepository},
     util::dialogue_editor::DialogueEditor,
-    util::file_loader::FileLoader,
+    util::file_system::FileSystem,
     util::stdout_printer::UserOutput,
 };
 
@@ -21,7 +21,7 @@ pub enum AddError {
 pub struct Command {
     repository: Box<dyn DiariaEntryRepository>,
     key_manager: Box<dyn DiariaKeyManager>,
-    file_loader: Box<dyn FileLoader>,
+    file_system: Box<dyn FileSystem>,
     dialogue_editor: Box<dyn DialogueEditor>,
     user_output: Box<dyn UserOutput>,
 }
@@ -30,14 +30,14 @@ impl Command {
     pub fn new(
         repository: Box<dyn DiariaEntryRepository>,
         key_manager: Box<dyn DiariaKeyManager>,
-        file_loader: Box<dyn FileLoader>,
+        file_system: Box<dyn FileSystem>,
         dialogue_editor: Box<dyn DialogueEditor>,
         user_output: Box<dyn UserOutput>,
     ) -> Self {
         Self {
             repository,
             key_manager,
-            file_loader,
+            file_system,
             dialogue_editor,
             user_output,
         }
@@ -50,7 +50,7 @@ impl Command {
         let public_key = self.key_manager.load_public_key()?;
 
         let input: Zeroizing<String> = if let Some(p) = path {
-            self.file_loader.load(p)?
+            self.file_system.read_to_string(p)?
         } else {
             Zeroizing::from(self.dialogue_editor.edit("")?)
         };
@@ -88,13 +88,19 @@ impl Command {
             "\nStats: {word_count} words, {paragraph_count} paragraphs"
         );
 
-        #[allow(clippy::as_conversions)]
+        #[allow(
+            clippy::as_conversions,
+            reason = "display-only floating-point percentage normalization"
+        )]
         let size_kb = new_size as f64 / 1024.0;
         let _ = write!(msg, "\nEncrypted size: {size_kb:.1} KB");
         if total == 0 {
             let _ = write!(msg, " — only entry");
         } else {
-            #[allow(clippy::as_conversions)]
+            #[allow(
+                clippy::as_conversions,
+                reason = "display-only floating-point percentage normalization"
+            )]
             let pct = (total.saturating_sub(n_larger)) as f64 / total as f64 * 100.0;
             let _ = write!(
                 msg,
@@ -109,7 +115,7 @@ impl Command {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used, clippy::panic)]
+    #![allow(clippy::expect_used, clippy::panic, reason = "tests may panic/unwrap")]
 
     use super::*;
     use crate::entry::key_manager::MockDiariaKeyManager;
@@ -117,7 +123,7 @@ mod tests {
     use crate::entry::version01::generate_keypair;
     use crate::manifest::ManifestError;
     use crate::util::dialogue_editor::MockDialogueEditor;
-    use crate::util::file_loader::MockFileLoader;
+    use crate::util::file_system::MockFileSystem;
     use crate::util::stdout_printer::MockUserOutput;
 
     /// Helper: build a [`Command`] wired to mocks, then call `execute`.
@@ -128,7 +134,7 @@ mod tests {
     fn execute_with_mocks(
         repository: MockDiariaEntryRepository,
         key_manager: MockDiariaKeyManager,
-        file_loader: MockFileLoader,
+        file_system: MockFileSystem,
         dialogue_editor: MockDialogueEditor,
         user_output: MockUserOutput,
         input: Option<&Path>,
@@ -136,7 +142,7 @@ mod tests {
         let command = Command::new(
             Box::new(repository),
             Box::new(key_manager),
-            Box::new(file_loader),
+            Box::new(file_system),
             Box::new(dialogue_editor),
             Box::new(user_output),
         );
@@ -159,9 +165,9 @@ mod tests {
             .expect_load_public_key()
             .returning(move || Ok(pk));
 
-        let mut file_loader = MockFileLoader::new();
-        file_loader
-            .expect_load()
+        let mut file_system = MockFileSystem::new();
+        file_system
+            .expect_read_to_string()
             .returning(|_| Ok(Zeroizing::from(" \t\r\n".to_string())));
 
         let repository = MockDiariaEntryRepository::new();
@@ -171,7 +177,7 @@ mod tests {
         let err = execute_with_mocks(
             repository,
             key_manager,
-            file_loader,
+            file_system,
             dialogue_editor,
             user_output,
             Some(Path::new("ignored")),
@@ -193,7 +199,7 @@ mod tests {
 
         // No other interaction should happen — no file loading, no editor, no
         // storage. All other mocks are left without expectations.
-        let file_loader = MockFileLoader::new();
+        let file_system = MockFileSystem::new();
         let dialogue_editor = MockDialogueEditor::new();
         let repository = MockDiariaEntryRepository::new();
         let user_output = MockUserOutput::new();
@@ -201,7 +207,7 @@ mod tests {
         let err = execute_with_mocks(
             repository,
             key_manager,
-            file_loader,
+            file_system,
             dialogue_editor,
             user_output,
             Some(Path::new("ignored")),
@@ -228,9 +234,9 @@ mod tests {
             .expect_load_public_key()
             .returning(move || Ok(pk));
 
-        let mut file_loader = MockFileLoader::new();
-        file_loader
-            .expect_load()
+        let mut file_system = MockFileSystem::new();
+        file_system
+            .expect_read_to_string()
             .returning(|_| Ok(Zeroizing::from("hello, diary".to_string())));
 
         let mut repository = MockDiariaEntryRepository::new();
@@ -250,7 +256,7 @@ mod tests {
         let err = execute_with_mocks(
             repository,
             key_manager,
-            file_loader,
+            file_system,
             dialogue_editor,
             user_output,
             Some(Path::new("ignored")),

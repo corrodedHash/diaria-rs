@@ -13,6 +13,10 @@ The crypto stack (KDF, AEAD, key algorithm, on-disk layout) is **implied by a
 single integer format version** in `manifest.toml` — never read from disk as
 free-form parameters. See `src/manifest.rs`.
 
+The full architecture rules and enforcement map live in
+[`ARCHITECTURE.md`](ARCHITECTURE.md). Read it before changing a command,
+dependency, adapter, or format boundary.
+
 ## Commands you must run
 
 CI runs these; they must all pass before any change is merged.
@@ -47,14 +51,37 @@ Every command is a `struct Command { ... Box<dyn Trait> ... }` constructed via
 single place production code chooses concrete implementations. Tests bypass it
 and pass mocks straight into `Command::new(...)`.
 
+Every side effect goes through an injected port: `FileSystem` (file I/O),
+`Environment` (env vars), `Clock` (wall-clock time), `GitRunner` (process
+spawning), `UserOutput` (stdout/stderr), `DialogueEditor` / `EntrySelector` /
+`PasswordService` (terminal), and the `entry` repository/key-manager traits.
+Real adapters (`Real*`, `System*`, `Terminal*`, `DiariaFsRepository`,
+`FsKeyManager`) may touch the OS; commands may not.
+
+Never call `std::env`, `std::fs`, `std::process`, `chrono::Local::now`,
+`Utc::now`, `rand::*`, or `println!`/`eprintln!` directly from command logic —
+go through the injected trait so tests stay deterministic. The same applies to
+referencing concrete adapter types from command production code.
+
+These rules are linted, not just documented:
+
+- `clippy.toml` + `clippy::disallowed_methods = "deny"` ban direct fs/env/
+  process/clock/random APIs outside adapters (adapters carry a narrow
+  `#[allow(clippy::disallowed_methods, reason = "...")]`).
+- `clippy::allow_attributes_without_reason = "deny"` requires every suppression
+  to explain why. Module-level `#![allow(...)]` is forbidden in command
+  production code; put test allowances inside `mod tests`.
+- `tests/architecture.rs` checks commands don't bypass ports, don't reference
+  concrete adapters, and keep the standard command shape + unit tests.
+
 To add or change a command's dependencies:
 
 1. Add the trait field(s) to the command struct.
 2. Add parameters to `Command::new`.
 3. Wire concrete impls in the matching `Di::xxx()` in `src/di.rs`.
-
-Never call `std::env`, `std::fs`, or `println!` directly from command logic — go
-through the injected trait so tests stay deterministic.
+4. If the dependency touches a new side-effecting capability, add a
+   `#[mockall::automock]` port + real adapter in `src/util/` or `src/entry/`
+   (see `ARCHITECTURE.md`).
 
 All mocks are `#[mockall::automock]`-generated.
 
@@ -72,6 +99,9 @@ Register a new command in three places:
 2. `src/di.rs` — `pub fn name() -> CmdName { ... }`
 3. `src/main.rs` — add a `Commands::Name` variant to the clap `Subcommand` enum
    and a match arm in `run()`.
+
+`tests/architecture.rs` verifies the shape and presence of unit tests for every
+command registered in `src/commands.rs`.
 
 ### CLI (`src/main.rs`)
 
@@ -95,8 +125,10 @@ Resolved via `xdg::BaseDirectories::with_prefix("diaria")` →
 <base>/entries/        # *.diaria entry files, optionally a git repo for sync
 ```
 
-`DiariaMetaRepository` owns key/manifest I/O; `DiariaEntryRepository` owns
-entry listing/reading/writing. `DiariaFsRepository` implements both.
+`DiariaMetaRepository` owns key/manifest I/O and vault-level checks (including
+whether `entries/` has git sync configured); `DiariaEntryRepository` owns entry
+listing/reading/writing. `DiariaFsRepository` implements both and is the only
+place that knows these paths.
 
 ### Entry format
 
@@ -160,7 +192,7 @@ with `mise run e2e` (builds first, then `pytest`).
   `diaria init`-ed vault under `tmp_path` with `DIARIA_PASSWORD=password`).
   **Reuse `vault`/`diaria` fixtures**; only build env dicts by hand for
   legacy/uninitialized scenarios.
-- The password env var is `DIARIA_PASSWORD` (`src/password.rs::PASSWORD_ENV`).
+- The password env var is `DIARIA_PASSWORD` (`src/util/password.rs::PASSWORD_ENV`).
   Set it in the env dict you pass to `subprocess.run` to avoid TTY prompts.
 - Two committed example vaults: `entry_data/` (legacy v0, no manifest — must be
   refused) and `entry_data_v1/` (v1, manifest present — must decode). Use these
@@ -177,6 +209,13 @@ with `mise run e2e` (builds first, then `pytest`).
 
 ## Gotchas
 
+- `tests/architecture.rs` runs as part of `cargo test` and fails if command
+  production code bypasses an injected port, names a concrete adapter, adds a
+  module-level `#![allow]`, or drops its inline test module. Fix the design;
+  don't add an exception to the test without a real architecture reason.
+- Every `#[allow(...)]` needs a `reason = "..."` or clippy fails. Prefer
+  refactoring over suppressing; when the suppression is genuine (an adapter's
+  real OS call or a test assertion), keep it narrow.
 - Entry filenames use a **local, offset-less** timestamp
   (`%Y-%m-%dT%H:%M:%S.diaria`). Parse as a `NaiveDateTime` then anchor with
   `Local.from_local_datetime(...)` — parsing straight to `DateTime` demands an

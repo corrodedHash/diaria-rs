@@ -1,13 +1,14 @@
-use chrono::Local;
 use zeroize::Zeroizing;
 
 use crate::entry::{decode, key_manager::DiariaKeyManager, repository::DiariaEntryRepository};
+use crate::util::clock::Clock;
 use crate::util::stdout_printer::UserOutput;
 
 pub struct Command {
     repository: Box<dyn DiariaEntryRepository>,
     key_manager: Box<dyn DiariaKeyManager>,
     user_output: Box<dyn UserOutput>,
+    clock: Box<dyn Clock>,
 }
 
 impl Command {
@@ -15,11 +16,13 @@ impl Command {
         repository: Box<dyn DiariaEntryRepository>,
         key_manager: Box<dyn DiariaKeyManager>,
         user_output: Box<dyn UserOutput>,
+        clock: Box<dyn Clock>,
     ) -> Self {
         Self {
             repository,
             key_manager,
             user_output,
+            clock,
         }
     }
 
@@ -28,11 +31,11 @@ impl Command {
 
         let salt = self.key_manager.load_symmetric_key()?;
         let private_key = self.key_manager.load_private_key()?;
-        let now = Local::now();
+        let today = self.clock.now().date_naive();
 
         let time_offsets = [1, 7, 30, 365, 365 * 2, 365 * 4, 365 * 8, 365 * 16]
             .map(chrono::Duration::days)
-            .map(|x| now - x);
+            .map(|x| today - x);
 
         let entries = self.repository.list_entries();
         for offset in time_offsets {
@@ -60,15 +63,24 @@ impl Command {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used)]
+    #![allow(clippy::expect_used, reason = "test assertions may unwrap/expect")]
 
     use super::*;
     use crate::entry::encode;
     use crate::entry::key_manager::MockDiariaKeyManager;
     use crate::entry::repository::MockDiariaEntryRepository;
     use crate::entry::version01::{SymmetricKey, generate_keypair};
+    use crate::util::clock::MockClock;
     use crate::util::stdout_printer::MockUserOutput;
+    use chrono::{Local, TimeZone as _};
     use std::path::PathBuf;
+
+    fn fixed_now() -> chrono::DateTime<Local> {
+        Local
+            .with_ymd_and_hms(2026, 6, 21, 12, 0, 0)
+            .single()
+            .expect("fixed test timestamp is unambiguous")
+    }
 
     /// `summarize` selects entries whose filename carries a date exactly
     /// now-{1,7,30,…} days old, then decrypts and prints them. Given one entry
@@ -82,10 +94,7 @@ mod tests {
 
         let encoded = encode(&public_key, MATCHING_PLAINTEXT, &salt).expect("encode");
 
-        // A filename containing the %Y-%m-%d of seven days ago — one of the
-        // fixed summary offsets. The other date (year 2000) is decades before
-        // the oldest offset (~16 years back), so it can never match.
-        let seven_days_ago = (Local::now() - chrono::Duration::days(7))
+        let seven_days_ago = (fixed_now().date_naive() - chrono::Duration::days(7))
             .format("%Y-%m-%d")
             .to_string();
         let matching = PathBuf::from(format!("{seven_days_ago}T12:00:00.diaria"));
@@ -94,7 +103,6 @@ mod tests {
         let entries = vec![matching.clone(), non_matching];
         let mut repo = MockDiariaEntryRepository::new();
         repo.expect_list_entries().return_once(move || entries);
-        // Only the matching entry may be read; anything else fails the mock.
         repo.expect_read_entry()
             .withf(move |p| p == matching.as_path())
             .times(1)
@@ -112,7 +120,9 @@ mod tests {
             .expect_load_private_key()
             .returning(move || Ok(Zeroizing::new(private_key_bytes)));
 
-        // Exactly one print, and it must carry the matching entry's plaintext.
+        let mut clock = MockClock::new();
+        clock.expect_now().returning(fixed_now);
+
         let mut user_output = MockUserOutput::new();
         user_output
             .expect_print()
@@ -120,8 +130,13 @@ mod tests {
             .times(1)
             .return_const(());
 
-        Command::new(Box::new(repo), Box::new(key_manager), Box::new(user_output))
-            .execute()
-            .expect("summarize should succeed");
+        Command::new(
+            Box::new(repo),
+            Box::new(key_manager),
+            Box::new(user_output),
+            Box::new(clock),
+        )
+        .execute()
+        .expect("summarize should succeed");
     }
 }

@@ -1,11 +1,3 @@
-#![allow(
-    clippy::cast_possible_wrap,
-    clippy::as_conversions,
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::indexing_slicing
-)]
-
 mod heatmap;
 mod index;
 mod render;
@@ -13,21 +5,25 @@ mod render;
 use dialoguer::console;
 
 use crate::entry::repository::DiariaEntryRepository;
+use crate::util::clock::Clock;
 use crate::util::stdout_printer::UserOutput;
 
 pub struct Command {
     repository: Box<dyn DiariaEntryRepository>,
     user_output: Box<dyn UserOutput>,
+    clock: Box<dyn Clock>,
 }
 
 impl Command {
     pub fn new(
         repository: Box<dyn DiariaEntryRepository>,
         user_output: Box<dyn UserOutput>,
+        clock: Box<dyn Clock>,
     ) -> Self {
         Self {
             repository,
             user_output,
+            clock,
         }
     }
 
@@ -42,7 +38,7 @@ impl Command {
 
         let heatmap = heatmap::Heatmap::new();
         let built_index = index::build_year_weekday_index(&metadata);
-        let today = chrono::Local::now().date_naive();
+        let today = self.clock.now().date_naive();
         let mut result = String::new();
         for year in earliest_year..=latest_year {
             result += &render::year_block(&built_index, &heatmap, year, today);
@@ -57,8 +53,16 @@ impl Command {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::as_conversions,
+    reason = "tests may unwrap, index, and cast for assertions"
+)]
 mod tests {
     use crate::entry::repository::{EntryMetadata, MockDiariaEntryRepository};
+    use crate::util::clock::MockClock;
     use crate::util::stdout_printer::MockUserOutput;
 
     use chrono::{Datelike as _, NaiveDate, NaiveDateTime, TimeZone, Weekday};
@@ -136,7 +140,12 @@ mod tests {
             .times(1)
             .return_const(());
 
-        let command = Command::new(Box::new(repo), Box::new(user_output));
+        let mut clock = MockClock::new();
+        clock
+            .expect_now()
+            .returning(|| local_from("2026-06-21T12:00:00"));
+
+        let command = Command::new(Box::new(repo), Box::new(user_output), Box::new(clock));
         command.execute().expect("Failed to execute command");
     }
 

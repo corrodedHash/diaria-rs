@@ -4,6 +4,7 @@ use std::{fs, path::Path};
 use chrono::{Local, TimeZone as _};
 use xdg::BaseDirectories;
 
+use crate::util::clock::Clock;
 use crate::util::stdout_printer::UserOutput;
 
 pub struct EntryMetadata {
@@ -38,17 +39,24 @@ pub trait DiariaMetaRepository {
     /// Read the raw `manifest.toml` bytes, or `None` if the vault has no
     /// manifest (a legacy, unversioned "v0" vault).
     fn fetch_manifest_raw(&self) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>>;
+    /// Whether the `entries/` directory is a git repository (i.e. sync is usable).
+    fn git_sync_configured(&self) -> bool;
 }
 pub struct DiariaFsRepository {
     output: Box<dyn UserOutput>,
+    clock: Box<dyn Clock>,
 }
 
 impl DiariaFsRepository {
-    pub fn new(output: Box<dyn UserOutput>) -> Self {
-        Self { output }
+    pub fn new(output: Box<dyn UserOutput>, clock: Box<dyn Clock>) -> Self {
+        Self { output, clock }
     }
 }
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "filesystem repository adapter owns vault entry filesystem access"
+)]
 impl DiariaEntryRepository for DiariaFsRepository {
     fn list_entries(&self) -> Vec<PathBuf> {
         let entries_dir = self.get_base_dir().join("entries");
@@ -65,7 +73,7 @@ impl DiariaEntryRepository for DiariaFsRepository {
     }
 
     fn add_entry(&self, entry: &[u8]) -> Result<String, Box<dyn std::error::Error>> {
-        let timestamp = Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+        let timestamp = self.clock.now().format("%Y-%m-%dT%H:%M:%S").to_string();
         self.store_entry(&format!("{timestamp}.diaria"), entry)?;
         Ok(timestamp)
     }
@@ -110,6 +118,10 @@ impl DiariaEntryRepository for DiariaFsRepository {
     }
 }
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "filesystem repository adapter owns vault metadata filesystem and env access"
+)]
 impl DiariaMetaRepository for DiariaFsRepository {
     fn get_base_dir(&self) -> PathBuf {
         if let Ok(val) = std::env::var("XDG_DATA_HOME")
@@ -119,7 +131,10 @@ impl DiariaMetaRepository for DiariaFsRepository {
                 "XDG_DATA_HOME is a relative path (\"{val}\"), ignoring it"
             ));
         }
-        #[allow(clippy::expect_used)]
+        #[allow(
+            clippy::expect_used,
+            reason = "XDG base-directory resolution failure is fatal for the process"
+        )]
         BaseDirectories::with_prefix("diaria")
             .get_data_home()
             .expect("Failed to get base dir")
@@ -128,8 +143,15 @@ impl DiariaMetaRepository for DiariaFsRepository {
     fn create_structure(&self) {
         let base_dir = self.get_base_dir();
         let entries_dir = base_dir.join("entries");
-        #[allow(clippy::expect_used)]
+        #[allow(
+            clippy::expect_used,
+            reason = "vault directory creation failure is fatal for the process"
+        )]
         std::fs::create_dir_all(entries_dir).expect("Failed to create entries directory");
+    }
+
+    fn git_sync_configured(&self) -> bool {
+        self.get_base_dir().join("entries").join(".git").exists()
     }
 
     fn store_private_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>> {

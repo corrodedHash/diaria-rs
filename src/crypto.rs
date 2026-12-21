@@ -5,13 +5,26 @@ use argon2::{
 use chacha20poly1305::XNonce;
 use zeroize::Zeroizing;
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "crypto module owns randomness for key material generation"
+)]
+pub fn generate_random_bytes<const N: usize>() -> [u8; N] {
+    let mut bytes = [0u8; N];
+    rand::fill(&mut bytes);
+    bytes
+}
+
 /// Derives a 32-byte symmetric key from a password and salt using Argon2.
 ///
 /// # Panics
 ///
 /// Panics if the underlying Argon2 library encounters an error (in practice,
 /// in-memory hashing with valid parameters is infallible).
-#[allow(clippy::expect_used)]
+#[allow(
+    clippy::expect_used,
+    reason = "in-memory Argon2 hashing with valid parameters is infallible"
+)]
 pub fn derive_key_from_password(password: &str, salt: &[u8; 32]) -> Zeroizing<[u8; 32]> {
     let argon2 = Argon2::default();
     let salt_string = SaltString::encode_b64(salt).expect("Failed to encode salt");

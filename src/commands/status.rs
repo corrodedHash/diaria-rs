@@ -70,7 +70,7 @@ impl Command {
 
         // `sync` operates on a git repo inside `entries/`; the presence of
         // `.git` there is what makes sync usable.
-        let git_sync = if entries_dir.join(".git").exists() {
+        let git_sync = if self.meta_repo.git_sync_configured() {
             "configured"
         } else {
             "not configured"
@@ -111,7 +111,11 @@ impl Command {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used, clippy::unwrap_used)]
+    #![allow(
+        clippy::expect_used,
+        clippy::unwrap_used,
+        reason = "test assertions may unwrap/expect"
+    )]
 
     use std::path::PathBuf;
 
@@ -153,6 +157,7 @@ mod tests {
             .returning(|| Ok(vec![2u8; 56]));
         meta.expect_fetch_symmetric_key_raw()
             .returning(|| Ok(vec![3u8; 32]));
+        meta.expect_git_sync_configured().returning(|| true);
 
         let mut entries = MockDiariaEntryRepository::new();
         entries.expect_list_entry_metadata().returning(|| {
@@ -190,6 +195,7 @@ mod tests {
             .returning(|| Err(io_not_found()));
         meta.expect_fetch_symmetric_key_raw()
             .returning(|| Err(io_not_found()));
+        meta.expect_git_sync_configured().returning(|| false);
 
         let mut entries = MockDiariaEntryRepository::new();
         entries

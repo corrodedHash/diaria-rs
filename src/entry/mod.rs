@@ -77,7 +77,11 @@ pub fn decode(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used, clippy::indexing_slicing)]
+    #![allow(
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        reason = "tests may unwrap and index fixed entry bytes"
+    )]
 
     use super::*;
     use version01::generate_keypair;

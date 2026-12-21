@@ -66,7 +66,7 @@ impl Command {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used)]
+#[allow(clippy::expect_used, reason = "test assertions may unwrap/expect")]
 mod tests {
     use std::path::PathBuf;
 

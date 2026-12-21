@@ -1,6 +1,6 @@
 use crate::{
-    entry::{create_v2_key_material, repository::DiariaMetaRepository},
-    manifest::Manifest,
+    entry::{key_manager::create_key_material, repository::DiariaMetaRepository},
+    manifest::{Manifest, VaultVersion},
     util::password::PasswordService,
     util::stdout_printer::UserOutput,
 };
@@ -36,10 +36,12 @@ impl Command {
         let password = self.password.get_password();
         let symmetric_key = generate_rand_keys::<32>();
 
-        let (private_key, public_key) = create_v2_key_material(password.as_str());
+        let key_material = create_key_material(password.as_str(), VaultVersion::CURRENT);
 
-        self.repo.store_private_key_raw(&private_key)?;
-        self.repo.store_public_key_raw(&public_key)?;
+        self.repo
+            .store_private_key_raw(VaultVersion::CURRENT, &key_material.encrypted_private)?;
+        self.repo
+            .store_public_key_raw(VaultVersion::CURRENT, &key_material.public)?;
         self.repo.store_symmetric_key_raw(&symmetric_key)?;
         self.repo
             .store_manifest_raw(Manifest::current().to_toml().as_bytes())?;

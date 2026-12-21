@@ -25,10 +25,10 @@ impl Command {
     }
 
     pub fn execute(&self, directory: &Path) -> Result<(), Box<dyn std::error::Error>> {
-        self.key_manager.load_manifest_version()?;
+        let version = self.key_manager.load_manifest_version()?;
 
         let salt = self.key_manager.load_symmetric_key()?;
-        let public_key = self.key_manager.load_public_key()?;
+        let public_key = self.key_manager.load_public_key(version)?;
 
         for dir_entry in fs::read_dir(directory)? {
             let entry = dir_entry?;

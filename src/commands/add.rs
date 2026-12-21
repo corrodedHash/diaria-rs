@@ -44,10 +44,10 @@ impl Command {
     }
 
     pub fn execute(&self, path: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
-        self.key_manager.load_manifest_version()?;
+        let version = self.key_manager.load_manifest_version()?;
 
         let symmetric_key = self.key_manager.load_symmetric_key()?;
-        let public_key = self.key_manager.load_public_key()?;
+        let public_key = self.key_manager.load_public_key(version)?;
 
         let input: Zeroizing<String> = if let Some(p) = path {
             self.file_loader.load(p)?
@@ -158,7 +158,7 @@ mod tests {
         let (_, pk) = generate_keypair();
         key_manager
             .expect_load_public_key()
-            .returning(move || Ok(PublicKey::V1(pk)));
+            .returning(move |_| Ok(PublicKey::V1(pk)));
 
         let mut file_loader = MockFileLoader::new();
         file_loader
@@ -227,7 +227,7 @@ mod tests {
         let (_, pk) = generate_keypair();
         key_manager
             .expect_load_public_key()
-            .returning(move || Ok(PublicKey::V1(pk)));
+            .returning(move |_| Ok(PublicKey::V1(pk)));
 
         let mut file_loader = MockFileLoader::new();
         file_loader

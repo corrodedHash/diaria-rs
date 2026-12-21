@@ -52,6 +52,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use crate::manifest::VaultVersion;
     use crate::util::git_runner::MockGitRunner;
     use crate::util::stdout_printer::MockUserOutput;
     use std::path::PathBuf;
@@ -61,16 +62,13 @@ mod tests {
         impl DiariaMetaRepository for Repo {
             fn create_structure(&self);
             fn get_base_dir(&self) -> PathBuf;
-            fn store_private_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
-            fn store_public_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
-            fn store_legacy_private_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
-            fn store_legacy_public_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
+            fn store_private_key_raw(&self, version: VaultVersion, key: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
+            fn store_public_key_raw(&self, version: VaultVersion, key: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
             fn store_symmetric_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
             fn store_manifest_raw(&self, manifest: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
-            fn fetch_private_key_raw(&self) -> Result<Vec<u8>, Box<dyn std::error::Error>>;
-            fn fetch_public_key_raw(&self) -> Result<Vec<u8>, Box<dyn std::error::Error>>;
+            fn fetch_private_key_raw(&self, version: VaultVersion) -> Result<Vec<u8>, Box<dyn std::error::Error>>;
+            fn fetch_public_key_raw(&self, version: VaultVersion) -> Result<Vec<u8>, Box<dyn std::error::Error>>;
             fn fetch_legacy_private_key_raw(&self) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>>;
-            fn fetch_legacy_public_key_raw(&self) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>>;
             fn fetch_symmetric_key_raw(&self) -> Result<Vec<u8>, Box<dyn std::error::Error>>;
             fn fetch_manifest_raw(&self) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>>;
         }

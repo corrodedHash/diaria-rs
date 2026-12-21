@@ -27,7 +27,7 @@ impl Command {
     }
 
     pub fn execute(&self, filename: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
-        self.key_manager.load_manifest_version()?;
+        let version = self.key_manager.load_manifest_version()?;
 
         let entry_path = if let Some(f) = filename {
             f.to_path_buf()
@@ -39,7 +39,7 @@ impl Command {
         };
 
         let salt = self.key_manager.load_symmetric_key()?;
-        let private_keys = self.key_manager.load_private_keys()?;
+        let private_keys = self.key_manager.load_private_keys(version)?;
         let data = self.repository.read_entry(&entry_path)?;
         let plaintext = decode(&private_keys, &data, &salt)?;
         self.user_output.print(&plaintext);
@@ -98,10 +98,10 @@ mod tests {
         let mut diaria_meta_repo = MockDiariaMetaRepository::new();
         diaria_meta_repo
             .expect_fetch_private_key_raw()
-            .returning(|| Ok(PRIVATE_KEY.to_vec()));
+            .returning(|_| Ok(PRIVATE_KEY.to_vec()));
         diaria_meta_repo
             .expect_fetch_public_key_raw()
-            .returning(|| Ok(PUBLIC_KEY.to_vec()));
+            .returning(|_| Ok(PUBLIC_KEY.to_vec()));
         diaria_meta_repo
             .expect_fetch_symmetric_key_raw()
             .returning(|| Ok(SYMKEY.to_vec()));
@@ -176,10 +176,10 @@ mod tests {
         let mut diaria_meta_repo = MockDiariaMetaRepository::new();
         diaria_meta_repo
             .expect_fetch_private_key_raw()
-            .returning(|| Ok(PRIVATE_KEY.to_vec()));
+            .returning(|_| Ok(PRIVATE_KEY.to_vec()));
         diaria_meta_repo
             .expect_fetch_public_key_raw()
-            .returning(|| Ok(PUBLIC_KEY.to_vec()));
+            .returning(|_| Ok(PUBLIC_KEY.to_vec()));
         diaria_meta_repo
             .expect_fetch_symmetric_key_raw()
             .returning(|| Ok(SYMKEY.to_vec()));

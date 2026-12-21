@@ -91,19 +91,19 @@ Resolved via `xdg::BaseDirectories::with_prefix("diaria")` →
 `$XDG_DATA_HOME/diaria/`:
 
 ```
-<base>/key.key         # password-encrypted active private key: salt||nonce||ciphertext
-<base>/key.pub         # active public key (v2: X-Wing 1216 bytes; v1: X448 56 bytes)
+<base>/key.key         # v1 password-encrypted X448 private key (legacy)
+<base>/key.pub         # v1 X448 public key (56 bytes; legacy)
+<base>/key.v2.key      # v2 password-encrypted X-Wing private key
+<base>/key.v2.pub      # v2 X-Wing public key (1216 bytes)
 <base>/key.sym         # symmetric PSK (32 bytes)
-<base>/key.v1.key      # preserved v1 X448 private key (migrated v2 vaults only)
-<base>/key.v1.pub      # preserved v1 X448 public key (migrated v2 vaults only)
 <base>/manifest.toml   # version = 1 | 2
 <base>/entries/        # *.diaria entry files, optionally a git repo for sync
 ```
 
-`CURRENT_VERSION` is 2. The manifest version selects the key algorithm and
-layout: v1 uses X448 in `key.key`/`key.pub`, while v2 uses X-Wing in the same
-active files and optionally keeps the old X448 key in `key.v1.*` for decoding
-v1 entries after migration. Vaults created fresh at v2 have no `key.v1.*`.
+`CURRENT_VERSION` is 2. The manifest version selects the active key files:
+v1 uses `key.key`/`key.pub` (X448), while v2 uses `key.v2.key`/`key.v2.pub`
+(X-Wing). Migrated v2 vaults keep the original v1 files untouched so old
+entries remain readable; vaults created fresh at v2 have no v1 key files.
 
 `DiariaMetaRepository` owns key/manifest I/O; `DiariaEntryRepository` owns
 entry listing/reading/writing. `DiariaFsRepository` implements both.
@@ -151,13 +151,13 @@ not be synced to remotes; only the `entries/` subtree is synced (via
 ### Migration v1 → v2
 
 `diaria migrate` upgrades a version 1 vault to version 2. It asks for the
-password (validating it against the existing private key), copies
-`key.key`/`key.pub` to `key.v1.key`/`key.v1.pub`, writes a fresh X-Wing keypair
-to the active `key.key`/`key.pub`, then updates the manifest last. If
-interrupted, re-running `migrate` resumes from the preserved `key.v1.*` copies.
-Existing entries are **not re-encrypted**: they stay version 1 and decrypt
-through the preserved X448 key, while new entries use version 2. The command is
-idempotent on an already-v2 vault.
+password (validating it against the existing v1 private key), writes a fresh
+X-Wing keypair to `key.v2.key`/`key.v2.pub`, then updates the manifest last. It
+never overwrites `key.key`/`key.pub`, so an interrupted migration leaves the
+v1 vault fully operational; re-running `migrate` overwrites the inactive v2
+files and commits the manifest. Existing entries are **not re-encrypted**: they
+stay version 1 and decrypt through the original X448 key, while new entries use
+version 2. The command is idempotent on an already-v2 vault.
 
 `key.sym` rotation is not implemented: the same PSK is kept across migration
 so v1/v2 both continue to work. `psk_id` is a fixed protocol label, not a
@@ -166,9 +166,10 @@ rotating secret identifier.
 ### Security limitations
 
 - **No sender authentication.** The AEAD tag proves integrity, not authorship.
-  Anyone with `key.pub` + `key.sym` (both unencrypted in the vault dir) can
-  author entries that decrypt cleanly and look authentic — in v2, HPKE PSK
-  mode authenticates possession of `key.sym`, not the writer's identity. This is a
+  Anyone with the active public key (`key.pub` for v1, `key.v2.pub` for v2) +
+  `key.sym` (both unencrypted in the vault dir) can author entries that decrypt
+  cleanly and look authentic — in v2, HPKE PSK mode authenticates possession of
+  `key.sym`, not the writer's identity. This is a
   deliberate trade-off for "add needs no password". The `key.sym` is supposed to stay local,
   which is the only guard against addition of forged entries.
   Documenting, not patching: closing it would require signing entries with the

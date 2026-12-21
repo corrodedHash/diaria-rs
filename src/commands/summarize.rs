@@ -24,10 +24,10 @@ impl Command {
     }
 
     pub fn execute(&self) -> Result<(), Box<dyn std::error::Error>> {
-        self.key_manager.load_manifest_version()?;
+        let version = self.key_manager.load_manifest_version()?;
 
         let salt = self.key_manager.load_symmetric_key()?;
-        let private_keys = self.key_manager.load_private_keys()?;
+        let private_keys = self.key_manager.load_private_keys(version)?;
         let now = Local::now();
 
         let time_offsets = [1, 7, 30, 365, 365 * 2, 365 * 4, 365 * 8, 365 * 16]
@@ -111,7 +111,7 @@ mod tests {
             .returning(move || Ok(salt));
         key_manager
             .expect_load_private_keys()
-            .returning(move || Ok(PrivateKeys::V1(Zeroizing::new(*private_key.as_bytes()))));
+            .returning(move |_| Ok(PrivateKeys::V1(Zeroizing::new(*private_key.as_bytes()))));
 
         // Exactly one print, and it must carry the matching entry's plaintext.
         let mut user_output = MockUserOutput::new();

@@ -1,5 +1,5 @@
 use crate::{
-    crypto::{PrivateKeyError, decrypt_private_key},
+    crypto::{PrivateKeyError, decrypt_private_key, encrypt_private_key},
     entry::{
         PrivateKeys, PublicKey, SymmetricKey, repository::DiariaMetaRepository, version01,
         version02,
@@ -9,6 +9,37 @@ use crate::{
 };
 use thiserror::Error;
 use zeroize::Zeroizing;
+
+pub struct GeneratedKeyMaterial {
+    pub encrypted_private: Vec<u8>,
+    pub public: Vec<u8>,
+}
+
+pub fn create_key_material(password: &str, version: VaultVersion) -> GeneratedKeyMaterial {
+    match version {
+        VaultVersion::V1 => {
+            let (private_key, public_key) = version01::generate_keypair();
+            GeneratedKeyMaterial {
+                encrypted_private: encrypt_private_key(password, private_key.as_bytes())
+                    .serialize(),
+                public: public_key.as_bytes().to_vec(),
+            }
+        }
+        VaultVersion::V2 => {
+            let (private_key, public_key) = version02::generate_keypair();
+            let private_key_bytes = version02::serialize_private_key(&private_key);
+            GeneratedKeyMaterial {
+                encrypted_private: encrypt_private_key(password, &private_key_bytes).serialize(),
+                public: version02::serialize_public_key(&public_key),
+            }
+        }
+    }
+}
+
+pub fn decrypt_v1_private_key(password: &str, raw: &[u8]) -> Result<Zeroizing<[u8; 56]>, KeyError> {
+    let decrypted = decrypt_private_key(password, raw)?;
+    version01::parse_private_key(&decrypted).ok_or(KeyError::InvalidKeyData)
+}
 
 /// Errors surfaced while loading key material from the vault.
 #[derive(Debug, Error)]
@@ -36,17 +67,12 @@ impl FsKeyManager {
     pub fn new(repo: Box<dyn DiariaMetaRepository>, password: Box<dyn PasswordService>) -> Self {
         Self { repo, password }
     }
-
-    fn load_v1_private_key(password: &str, raw: &[u8]) -> Result<Zeroizing<[u8; 56]>, KeyError> {
-        let decrypted = decrypt_private_key(password, raw)?;
-        version01::parse_private_key(&decrypted).ok_or(KeyError::InvalidKeyData)
-    }
 }
 
 #[mockall::automock]
 pub trait DiariaKeyManager {
-    fn load_private_keys(&self) -> Result<PrivateKeys, KeyError>;
-    fn load_public_key(&self) -> Result<PublicKey, KeyError>;
+    fn load_private_keys(&self, version: VaultVersion) -> Result<PrivateKeys, KeyError>;
+    fn load_public_key(&self, version: VaultVersion) -> Result<PublicKey, KeyError>;
     fn load_symmetric_key(&self) -> Result<SymmetricKey, KeyError>;
     /// Read and validate the vault's format version from its manifest.
     ///
@@ -69,16 +95,18 @@ impl DiariaKeyManager for FsKeyManager {
         Ok(symkey)
     }
 
-    fn load_public_key(&self) -> Result<PublicKey, KeyError> {
-        match self.load_manifest_version()? {
+    fn load_public_key(&self, version: VaultVersion) -> Result<PublicKey, KeyError> {
+        let key_bytes = self
+            .repo
+            .fetch_public_key_raw(version)
+            .map_err(|_| KeyError::Io)?;
+        match version {
             VaultVersion::V1 => {
-                let key_bytes = self.repo.fetch_public_key_raw().map_err(|_| KeyError::Io)?;
                 let key =
                     version01::parse_public_key(&key_bytes).ok_or(KeyError::InvalidKeyData)?;
                 Ok(PublicKey::V1(key))
             }
             VaultVersion::V2 => {
-                let key_bytes = self.repo.fetch_public_key_raw().map_err(|_| KeyError::Io)?;
                 let key = version02::parse_public_key(&key_bytes)
                     .map_err(|_| KeyError::InvalidKeyData)?;
                 Ok(PublicKey::V2(Box::new(key)))
@@ -95,21 +123,21 @@ impl DiariaKeyManager for FsKeyManager {
         Manifest::parse(&raw).map(|m| m.version)
     }
 
-    fn load_private_keys(&self) -> Result<PrivateKeys, KeyError> {
+    fn load_private_keys(&self, version: VaultVersion) -> Result<PrivateKeys, KeyError> {
         let password = self.password.get_password();
-        match self.load_manifest_version()? {
+        match version {
             VaultVersion::V1 => {
                 let raw = self
                     .repo
-                    .fetch_private_key_raw()
+                    .fetch_private_key_raw(version)
                     .map_err(|_| KeyError::Io)?;
-                let key = Self::load_v1_private_key(password.as_str(), &raw)?;
+                let key = decrypt_v1_private_key(password.as_str(), &raw)?;
                 Ok(PrivateKeys::V1(key))
             }
             VaultVersion::V2 => {
                 let raw = self
                     .repo
-                    .fetch_private_key_raw()
+                    .fetch_private_key_raw(version)
                     .map_err(|_| KeyError::Io)?;
                 let decrypted = decrypt_private_key(password.as_str(), &raw)?;
                 let key = version02::parse_private_key(&decrypted)
@@ -119,12 +147,9 @@ impl DiariaKeyManager for FsKeyManager {
                     .repo
                     .fetch_legacy_private_key_raw()
                     .map_err(|_| KeyError::Io)?;
-                let legacy_v1 = match legacy {
-                    Some(legacy_raw) => {
-                        Some(Self::load_v1_private_key(password.as_str(), &legacy_raw)?)
-                    }
-                    None => None,
-                };
+                let legacy_v1 = legacy
+                    .map(|legacy_raw| decrypt_v1_private_key(password.as_str(), &legacy_raw))
+                    .transpose()?;
 
                 Ok(PrivateKeys::V2 {
                     v2: Box::new(key),
@@ -137,22 +162,33 @@ impl DiariaKeyManager for FsKeyManager {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used)]
+
     use super::*;
     use crate::entry::repository::MockDiariaMetaRepository;
     use crate::util::password::MockPasswordService;
 
-    /// Helper: build an `FsKeyManager` wired to a mock repo. The password
-    /// service is irrelevant for `load_symmetric_key` and `load_public_key` since
-    /// they never prompt for a password.
     fn make_key_manager(repo: MockDiariaMetaRepository) -> FsKeyManager {
         FsKeyManager::new(Box::new(repo), Box::new(MockPasswordService::new()))
     }
 
-    fn v1_manifest_repo() -> MockDiariaMetaRepository {
-        let mut repo = MockDiariaMetaRepository::new();
-        repo.expect_fetch_manifest_raw()
-            .returning(|| Ok(Some(b"version = 1\n".to_vec())));
-        repo
+    #[test]
+    fn generated_material_matches_requested_version() {
+        for version in [VaultVersion::V1, VaultVersion::V2] {
+            let material = create_key_material("pw", version);
+            let private = decrypt_private_key("pw", &material.encrypted_private)
+                .expect("decrypt generated private key");
+            match version {
+                VaultVersion::V1 => {
+                    version01::parse_private_key(&private).expect("valid v1 private key");
+                    version01::parse_public_key(&material.public).expect("valid v1 public key");
+                }
+                VaultVersion::V2 => {
+                    version02::parse_private_key(&private).expect("valid v2 private key");
+                    version02::parse_public_key(&material.public).expect("valid v2 public key");
+                }
+            }
+        }
     }
 
     #[test]
@@ -171,8 +207,8 @@ mod tests {
 
     #[test]
     fn load_public_key_returns_io_error_on_fetch_error() {
-        let mut repo = v1_manifest_repo();
-        repo.expect_fetch_public_key_raw().returning(|| {
+        let mut repo = MockDiariaMetaRepository::new();
+        repo.expect_fetch_public_key_raw().returning(|_| {
             Err(Box::new(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 "not found",
@@ -180,18 +216,21 @@ mod tests {
         });
 
         let km = make_key_manager(repo);
-        assert!(matches!(km.load_public_key(), Err(KeyError::Io)));
+        assert!(matches!(
+            km.load_public_key(VaultVersion::V1),
+            Err(KeyError::Io)
+        ));
     }
 
     #[test]
     fn load_public_key_returns_invalid_key_data_on_bad_bytes() {
-        let mut repo = v1_manifest_repo();
+        let mut repo = MockDiariaMetaRepository::new();
         repo.expect_fetch_public_key_raw()
-            .returning(|| Ok(vec![0u8; 10]));
+            .returning(|_| Ok(vec![0u8; 10]));
 
         let km = make_key_manager(repo);
         assert!(matches!(
-            km.load_public_key(),
+            km.load_public_key(VaultVersion::V1),
             Err(KeyError::InvalidKeyData)
         ));
     }

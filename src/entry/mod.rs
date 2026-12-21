@@ -48,14 +48,6 @@ impl PrivateKeys {
     }
 }
 
-pub fn create_v2_key_material(password: &str) -> (Vec<u8>, Vec<u8>) {
-    let (private_key, public_key) = version02::generate_keypair();
-    let private_key_bytes = version02::serialize_private_key(&private_key);
-    let public_key_bytes = version02::serialize_public_key(&public_key);
-    let cipher_key = crate::crypto::encrypt_private_key(password, &private_key_bytes);
-    (cipher_key.serialize(), public_key_bytes)
-}
-
 /// Envelope-level errors: the framing around a versioned entry body. Errors
 /// from decoding the body itself surface through [`EntryError::V1`] or
 /// [`EntryError::V2`].

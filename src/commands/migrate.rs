@@ -1,20 +1,12 @@
-use thiserror::Error;
-
 use crate::{
-    crypto::decrypt_private_key,
-    entry::{create_v2_key_material, repository::DiariaMetaRepository, version01},
+    entry::{
+        key_manager::{create_key_material, decrypt_v1_private_key},
+        repository::DiariaMetaRepository,
+    },
     manifest::{Manifest, ManifestError, VaultVersion},
     util::password::PasswordService,
     util::stdout_printer::UserOutput,
 };
-
-#[derive(Debug, Error)]
-pub enum MigrateError {
-    #[error("invalid v1 private key")]
-    InvalidLegacyKey,
-    #[error("invalid v1 public key")]
-    InvalidLegacyPublicKey,
-}
 
 pub struct Command {
     repo: Box<dyn DiariaMetaRepository>,
@@ -35,39 +27,6 @@ impl Command {
         }
     }
 
-    fn validate_v1_material(
-        password: &str,
-        private_key: &[u8],
-        public_key: &[u8],
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let decrypted = decrypt_private_key(password, private_key)?;
-        if version01::parse_private_key(&decrypted).is_none() {
-            return Err(Box::new(MigrateError::InvalidLegacyKey));
-        }
-        if version01::parse_public_key(public_key).is_none() {
-            return Err(Box::new(MigrateError::InvalidLegacyPublicKey));
-        }
-        Ok(())
-    }
-
-    fn load_v1_material(
-        &self,
-        password: &str,
-    ) -> Result<(Vec<u8>, Vec<u8>), Box<dyn std::error::Error>> {
-        if let (Some(private), Some(public)) = (
-            self.repo.fetch_legacy_private_key_raw()?,
-            self.repo.fetch_legacy_public_key_raw()?,
-        ) && Self::validate_v1_material(password, &private, &public).is_ok()
-        {
-            return Ok((private, public));
-        }
-
-        let private = self.repo.fetch_private_key_raw()?;
-        let public = self.repo.fetch_public_key_raw()?;
-        Self::validate_v1_material(password, &private, &public)?;
-        Ok((private, public))
-    }
-
     pub fn execute(&self) -> Result<(), Box<dyn std::error::Error>> {
         let raw = self
             .repo
@@ -86,20 +45,19 @@ impl Command {
         }
 
         let password = self.password.get_password();
-        let (old_private, old_public) = self.load_v1_material(password.as_str())?;
+        let old_private = self.repo.fetch_private_key_raw(VaultVersion::V1)?;
+        decrypt_v1_private_key(password.as_str(), &old_private)?;
 
-        self.repo.store_legacy_private_key_raw(&old_private)?;
-        self.repo.store_legacy_public_key_raw(&old_public)?;
-
-        let (private_key, public_key) = create_v2_key_material(password.as_str());
-
-        self.repo.store_private_key_raw(&private_key)?;
-        self.repo.store_public_key_raw(&public_key)?;
+        let v2 = create_key_material(password.as_str(), VaultVersion::CURRENT);
+        self.repo
+            .store_private_key_raw(VaultVersion::CURRENT, &v2.encrypted_private)?;
+        self.repo
+            .store_public_key_raw(VaultVersion::CURRENT, &v2.public)?;
         self.repo
             .store_manifest_raw(Manifest::current().to_toml().as_bytes())?;
 
         self.user_output.print(
-            "Migrated vault to format version 2; v1 entries remain readable with the preserved key",
+            "Migrated vault to format version 2; v1 entries remain readable with the original key",
         );
         Ok(())
     }
@@ -110,10 +68,12 @@ mod tests {
     #![allow(clippy::expect_used)]
 
     use super::*;
-    use crate::crypto::encrypt_private_key;
-    use crate::entry::repository::MockDiariaMetaRepository;
-    use crate::util::password::MockPasswordService;
-    use crate::util::stdout_printer::MockUserOutput;
+    use crate::{
+        crypto::{PrivateKeyError, decrypt_private_key, encrypt_private_key},
+        entry::{key_manager::KeyError, repository::MockDiariaMetaRepository, version02},
+        util::password::MockPasswordService,
+        util::stdout_printer::MockUserOutput,
+    };
     use zeroize::Zeroizing;
 
     #[test]
@@ -153,39 +113,31 @@ mod tests {
     }
 
     #[test]
-    fn migrates_v1_vault_and_preserves_legacy_keys() {
+    fn migrates_v1_vault_without_touching_original_key_files() {
         let old_private = encrypt_private_key("pw", &[5u8; 56]).serialize();
-        let old_public = vec![6u8; 56];
 
         let mut repo = MockDiariaMetaRepository::new();
-        let old_private_for_fetch = old_private.clone();
-        let old_public_for_fetch = old_public.clone();
         repo.expect_fetch_manifest_raw()
             .returning(|| Ok(Some(b"version = 1\n".to_vec())));
-        repo.expect_fetch_legacy_private_key_raw()
-            .returning(|| Ok(None));
-        repo.expect_fetch_legacy_public_key_raw()
-            .returning(|| Ok(None));
         repo.expect_fetch_private_key_raw()
-            .returning(move || Ok(old_private_for_fetch.clone()));
-        repo.expect_fetch_public_key_raw()
-            .returning(move || Ok(old_public_for_fetch.clone()));
-        let legacy_private = old_private;
-        repo.expect_store_legacy_private_key_raw()
-            .withf(move |key| key == legacy_private.as_slice())
-            .times(1)
-            .returning(|_| Ok(()));
-        let legacy_public = old_public;
-        repo.expect_store_legacy_public_key_raw()
-            .withf(move |key| key == legacy_public.as_slice())
-            .times(1)
-            .returning(|_| Ok(()));
+            .withf(|version| *version == VaultVersion::V1)
+            .returning(move |_| Ok(old_private.clone()));
         repo.expect_store_private_key_raw()
+            .withf(|version, key| {
+                *version == VaultVersion::V2
+                    && decrypt_private_key("pw", key)
+                        .ok()
+                        .and_then(|bytes| version02::parse_private_key(&bytes).ok())
+                        .is_some()
+            })
             .times(1)
-            .returning(|_| Ok(()));
+            .returning(|_, _| Ok(()));
         repo.expect_store_public_key_raw()
+            .withf(|version, key| {
+                *version == VaultVersion::V2 && version02::parse_public_key(key).is_ok()
+            })
             .times(1)
-            .returning(|_| Ok(()));
+            .returning(|_, _| Ok(()));
         let current_manifest = Manifest::current().to_toml().into_bytes();
         repo.expect_store_manifest_raw()
             .withf(move |bytes| bytes == current_manifest.as_slice())
@@ -210,90 +162,63 @@ mod tests {
     }
 
     #[test]
-    fn resumes_interrupted_migration_from_legacy_copies() {
-        let legacy_private = encrypt_private_key("pw", &[5u8; 56]).serialize();
-        let legacy_public = vec![6u8; 56];
+    fn wrong_password_leaves_v2_untouched() {
+        let old_private = encrypt_private_key("pw", &[5u8; 56]).serialize();
 
         let mut repo = MockDiariaMetaRepository::new();
         repo.expect_fetch_manifest_raw()
             .returning(|| Ok(Some(b"version = 1\n".to_vec())));
-        repo.expect_fetch_legacy_private_key_raw()
-            .returning(move || Ok(Some(legacy_private.clone())));
-        repo.expect_fetch_legacy_public_key_raw()
-            .returning(move || Ok(Some(legacy_public.clone())));
-        repo.expect_store_legacy_private_key_raw()
-            .times(1)
-            .returning(|_| Ok(()));
-        repo.expect_store_legacy_public_key_raw()
-            .times(1)
-            .returning(|_| Ok(()));
-        repo.expect_store_private_key_raw()
-            .times(1)
-            .returning(|_| Ok(()));
-        repo.expect_store_public_key_raw()
-            .times(1)
-            .returning(|_| Ok(()));
-        repo.expect_store_manifest_raw()
-            .times(1)
-            .returning(|_| Ok(()));
+        repo.expect_fetch_private_key_raw()
+            .returning(move |_| Ok(old_private.clone()));
 
         let mut password = MockPasswordService::new();
         password
             .expect_get_password()
-            .return_const(Zeroizing::from("pw".to_string()));
-        let mut output = MockUserOutput::new();
-        output.expect_print().times(1).return_const(());
+            .return_const(Zeroizing::from("wrong".to_string()));
 
-        Command::new(Box::new(repo), Box::new(password), Box::new(output))
+        let output = MockUserOutput::new();
+        let err = Command::new(Box::new(repo), Box::new(password), Box::new(output))
             .execute()
-            .expect("interrupted migration should resume");
+            .expect_err("wrong password should fail migration");
+        assert!(matches!(
+            err.downcast_ref::<KeyError>(),
+            Some(KeyError::PrivateKey(PrivateKeyError::Decryption))
+        ));
     }
 
     #[test]
-    fn ignores_truncated_legacy_public_key_and_falls_back_to_primary() {
+    fn does_not_commit_manifest_when_v2_key_write_fails() {
         let old_private = encrypt_private_key("pw", &[5u8; 56]).serialize();
-        let old_public = vec![6u8; 56];
 
         let mut repo = MockDiariaMetaRepository::new();
-        let primary_private = old_private.clone();
-        let primary_public = old_public.clone();
-        let stored_public = old_public;
         repo.expect_fetch_manifest_raw()
             .returning(|| Ok(Some(b"version = 1\n".to_vec())));
-        repo.expect_fetch_legacy_private_key_raw()
-            .returning(move || Ok(Some(old_private.clone())));
-        repo.expect_fetch_legacy_public_key_raw()
-            .returning(|| Ok(Some(vec![6u8; 16])));
         repo.expect_fetch_private_key_raw()
-            .returning(move || Ok(primary_private.clone()));
-        repo.expect_fetch_public_key_raw()
-            .returning(move || Ok(primary_public.clone()));
-        repo.expect_store_legacy_private_key_raw()
-            .times(1)
-            .returning(|_| Ok(()));
-        repo.expect_store_legacy_public_key_raw()
-            .withf(move |key| key == stored_public.as_slice())
-            .times(1)
-            .returning(|_| Ok(()));
+            .returning(move |_| Ok(old_private.clone()));
         repo.expect_store_private_key_raw()
             .times(1)
-            .returning(|_| Ok(()));
+            .returning(|_, _| Ok(()));
         repo.expect_store_public_key_raw()
             .times(1)
-            .returning(|_| Ok(()));
-        repo.expect_store_manifest_raw()
-            .times(1)
-            .returning(|_| Ok(()));
+            .returning(|_, _| {
+                Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "permission denied",
+                )))
+            });
 
         let mut password = MockPasswordService::new();
         password
             .expect_get_password()
             .return_const(Zeroizing::from("pw".to_string()));
-        let mut output = MockUserOutput::new();
-        output.expect_print().times(1).return_const(());
 
-        Command::new(Box::new(repo), Box::new(password), Box::new(output))
+        let output = MockUserOutput::new();
+        let err = Command::new(Box::new(repo), Box::new(password), Box::new(output))
             .execute()
-            .expect("migration should recover from a malformed legacy copy");
+            .expect_err("public key write failure should fail migration");
+        assert!(
+            err.downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+        );
     }
 }

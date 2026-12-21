@@ -85,3 +85,12 @@ mise run check     # everything CI runs: fmt check + clippy + tests
 
 CI (`.github/workflows/ci.yml`) runs formatting, clippy, and tests on every
 push to `main` and every pull request.
+
+### Dependency updates
+
+[Renovate](https://docs.renovatebot.com) keeps dependencies up to date through
+`.github/workflows/renovate.yml`, using the policy in `renovate.json`. It runs
+every Monday, on demand, and when either file changes. It needs a
+`RENOVATE_TOKEN` repository secret: a classic PAT with the `repo` (or
+`public_repo` for a public repository) and `workflow` scopes. `GITHUB_TOKEN`
+does not work, because pull requests it opens do not trigger CI.

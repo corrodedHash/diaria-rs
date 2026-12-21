@@ -94,14 +94,3 @@ every Monday, on demand, and when either file changes. It needs a
 `RENOVATE_TOKEN` repository secret: a classic PAT with the `repo` (or
 `public_repo` for a public repository) and `workflow` scopes. `GITHUB_TOKEN`
 does not work, because pull requests it opens do not trigger CI.
-
-Preview what Renovate would do without creating branches or pull requests:
-
-```sh
-export RENOVATE_TOKEN=...   # a read-only token is enough for this
-mise run renovate           # lookup run against this repository
-mise run renovate-validate  # validate renovate.json only
-```
-
-The lookup run reads `renovate.json` from the default branch, so push config
-changes before previewing them. It uses `npx` and needs Node.js 24 or newer.

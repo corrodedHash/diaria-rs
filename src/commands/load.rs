@@ -27,10 +27,10 @@ impl Command {
     }
 
     pub fn execute(&self, directory: &Path) -> Result<(), Box<dyn std::error::Error>> {
-        self.key_manager.load_manifest_version()?;
+        let version = self.key_manager.load_manifest_version()?;
 
         let salt = self.key_manager.load_symmetric_key()?;
-        let public_key = self.key_manager.load_public_key()?;
+        let public_key = self.key_manager.load_public_key(version)?;
 
         for path in self.file_system.read_dir_files(directory)? {
             let content = self.file_system.read_to_string(&path)?;
@@ -75,7 +75,7 @@ mod tests {
             .returning(move || Ok(salt));
         key_manager
             .expect_load_public_key()
-            .returning(move || Ok(PublicKey::V1(public_key)));
+            .returning(move |_| Ok(PublicKey::V1(public_key)));
 
         let mut file_system = MockFileSystem::new();
         let source_dir = PathBuf::from("/tmp/inbox");

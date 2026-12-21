@@ -27,7 +27,7 @@ impl Command {
     }
 
     pub fn execute(&self, filename: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
-        self.key_manager.load_manifest_version()?;
+        let version = self.key_manager.load_manifest_version()?;
 
         let entry_path = if let Some(f) = filename {
             f.to_path_buf()
@@ -39,7 +39,7 @@ impl Command {
         };
 
         let salt = self.key_manager.load_symmetric_key()?;
-        let private_keys = self.key_manager.load_private_keys()?;
+        let private_keys = self.key_manager.load_private_keys(version)?;
         let data = self.repository.read_entry(&entry_path)?;
         let plaintext = decode(&private_keys, &data, &salt)?;
         self.user_output.print(&plaintext);
@@ -99,9 +99,9 @@ mod tests {
         key_manager
             .expect_load_symmetric_key()
             .returning(move || Ok(salt));
-        key_manager.expect_load_private_keys().returning(move || {
-            Ok(PrivateKeys::V1(Zeroizing::new(private_key_bytes)))
-        });
+        key_manager
+            .expect_load_private_keys()
+            .returning(move |_| Ok(PrivateKeys::V1(Zeroizing::new(private_key_bytes))));
         (key_manager, encoded)
     }
 

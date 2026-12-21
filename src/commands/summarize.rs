@@ -37,10 +37,10 @@ impl Command {
     }
 
     pub fn execute(&self) -> Result<(), Box<dyn std::error::Error>> {
-        self.key_manager.load_manifest_version()?;
+        let version = self.key_manager.load_manifest_version()?;
 
         let salt = self.key_manager.load_symmetric_key()?;
-        let private_keys = self.key_manager.load_private_keys()?;
+        let private_keys = self.key_manager.load_private_keys(version)?;
         let today = self.clock.now().date_naive();
 
         let entries = self.repository.list_entries();
@@ -125,7 +125,8 @@ mod tests {
             .returning(move || Ok(salt));
         key_manager
             .expect_load_private_keys()
-            .returning(move || Ok(PrivateKeys::V1(Zeroizing::new(*private_key.as_bytes()))));
+            .withf(|version| *version == VaultVersion::V1)
+            .returning(move |_| Ok(PrivateKeys::V1(Zeroizing::new(*private_key.as_bytes()))));
 
         let mut clock = MockClock::new();
         clock.expect_now().returning(fixed_now);

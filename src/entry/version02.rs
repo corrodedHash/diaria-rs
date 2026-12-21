@@ -36,8 +36,7 @@ pub enum EntryError {
 }
 
 pub fn generate_keypair() -> (PrivateKey, PublicKey) {
-    let mut seed = Zeroizing::new([0u8; 32]);
-    rand::fill(&mut *seed);
+    let seed = Zeroizing::new(crate::crypto::generate_random_bytes::<32>());
     XWing::derive_keypair(&*seed)
 }
 
@@ -111,7 +110,11 @@ pub fn decode_body(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used, clippy::indexing_slicing)]
+    #![allow(
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        reason = "test assertions may unwrap and index fixed bytes"
+    )]
 
     use super::*;
 

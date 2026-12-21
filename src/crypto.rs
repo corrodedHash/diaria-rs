@@ -95,10 +95,12 @@ impl TryFrom<&[u8]> for CipherPrivateKey {
     }
 }
 
-#[allow(clippy::expect_used)]
+#[allow(
+    clippy::expect_used,
+    reason = "AEAD cipher construction and encryption are infallible for valid key and nonce sizes"
+)]
 pub fn encrypt_private_key(password: &str, private_key: &[u8]) -> CipherPrivateKey {
-    let mut salt = [0u8; 32];
-    rand::fill(&mut salt);
+    let salt = generate_random_bytes::<32>();
     let encryption_key = derive_key_from_password(password, &salt);
     let cipher =
         XChaCha20Poly1305::new_from_slice(&*encryption_key).expect("Failed to create cipher");
@@ -129,7 +131,7 @@ pub fn decrypt_private_key(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used)]
+    #![allow(clippy::expect_used, reason = "test assertions may unwrap/expect")]
 
     use super::*;
 

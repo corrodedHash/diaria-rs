@@ -6,10 +6,25 @@ use chrono::{Local, TimeZone as _};
 use xdg::BaseDirectories;
 
 use crate::entry::repository::{DiariaEntryRepository, DiariaMetaRepository, EntryMetadata};
+use crate::manifest::VaultVersion;
 use crate::util::clock::Clock;
 use crate::util::stdout_printer::UserOutput;
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+const fn private_key_name(version: VaultVersion) -> &'static str {
+    match version {
+        VaultVersion::V1 => "key.key",
+        VaultVersion::V2 => "key.v2.key",
+    }
+}
+
+const fn public_key_name(version: VaultVersion) -> &'static str {
+    match version {
+        VaultVersion::V1 => "key.pub",
+        VaultVersion::V2 => "key.v2.pub",
+    }
+}
 
 #[allow(
     clippy::disallowed_methods,
@@ -162,20 +177,20 @@ impl DiariaMetaRepository for DiariaFsRepository {
         self.entries_dir().join(".git").exists()
     }
 
-    fn store_private_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-        self.store_file("key.key", key)
+    fn store_private_key_raw(
+        &self,
+        version: VaultVersion,
+        key: &[u8],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.store_file(private_key_name(version), key)
     }
 
-    fn store_public_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-        self.store_file("key.pub", key)
-    }
-
-    fn store_legacy_private_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-        self.store_file("key.v1.key", key)
-    }
-
-    fn store_legacy_public_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-        self.store_file("key.v1.pub", key)
+    fn store_public_key_raw(
+        &self,
+        version: VaultVersion,
+        key: &[u8],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.store_file(public_key_name(version), key)
     }
 
     fn store_symmetric_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
@@ -186,24 +201,26 @@ impl DiariaMetaRepository for DiariaFsRepository {
         self.store_file("manifest.toml", manifest)
     }
 
-    fn fetch_private_key_raw(&self) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-        Ok(std::fs::read(self.get_base_dir().join("key.key"))?)
+    fn fetch_private_key_raw(
+        &self,
+        version: VaultVersion,
+    ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        Ok(std::fs::read(
+            self.get_base_dir().join(private_key_name(version)),
+        )?)
     }
 
-    fn fetch_public_key_raw(&self) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-        Ok(std::fs::read(self.get_base_dir().join("key.pub"))?)
+    fn fetch_public_key_raw(
+        &self,
+        version: VaultVersion,
+    ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        Ok(std::fs::read(
+            self.get_base_dir().join(public_key_name(version)),
+        )?)
     }
 
     fn fetch_legacy_private_key_raw(&self) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
-        match std::fs::read(self.get_base_dir().join("key.v1.key")) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(Box::new(e)),
-        }
-    }
-
-    fn fetch_legacy_public_key_raw(&self) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
-        match std::fs::read(self.get_base_dir().join("key.v1.pub")) {
+        match std::fs::read(self.get_base_dir().join(private_key_name(VaultVersion::V1))) {
             Ok(bytes) => Ok(Some(bytes)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(Box::new(e)),

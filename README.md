@@ -67,7 +67,8 @@ diary can be kept in a git repository and synced across machines with
 ### Security limitations
 
 - **No sender authentication.** Anyone with access to the vault directory's
-  `key.pub` and `key.sym` (both unencrypted) can author diary entries that
+  active public key (`key.pub` for v1, `key.v2.pub` for v2) and `key.sym`
+  (both unencrypted) can author diary entries that
   decrypt cleanly and are indistinguishable from yours — the AEAD tag only
   proves integrity, not authorship (in v2, HPKE PSK mode authenticates
   possession of `key.sym`, not the writer). This is a deliberate trade-off for

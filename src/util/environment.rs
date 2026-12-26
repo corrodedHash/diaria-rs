@@ -12,16 +12,3 @@ pub trait Environment {
     /// unset or not valid Unicode.
     fn get(&self, key: &str) -> Option<String>;
 }
-
-/// The real environment, backed by [`std::env::var`].
-pub struct SystemEnvironment;
-
-#[allow(
-    clippy::disallowed_methods,
-    reason = "SystemEnvironment is the adapter for the Environment port; vault repository XDG lookup has its own narrow allowance"
-)]
-impl Environment for SystemEnvironment {
-    fn get(&self, key: &str) -> Option<String> {
-        std::env::var(key).ok()
-    }
-}

@@ -1,16 +1,23 @@
 use crate::commands::{
     CmdAdd, CmdDump, CmdInit, CmdLoad, CmdRead, CmdStats, CmdStatus, CmdSummarize, CmdSync,
 };
-use crate::entry::key_manager::{DiariaKeyManager, FsKeyManager};
-use crate::entry::repository::{DiariaEntryRepository, DiariaFsRepository, DiariaMetaRepository};
-use crate::util::clock::{Clock, SystemClock};
-use crate::util::dialogue_editor::{DialogueEditor, RealDialogueEditor};
-use crate::util::entry_selector::{EntrySelector, RealEntrySelector};
-use crate::util::environment::{Environment, SystemEnvironment};
-use crate::util::file_system::{FileSystem, RealFileSystem};
-use crate::util::git_runner::{GitRunner, RealGitRunner};
-use crate::util::password::{PasswordService, TerminalPasswordService};
-use crate::util::stdout_printer::{RealUserOutput, UserOutput};
+use crate::entry::key_manager::DiariaKeyManager;
+use crate::entry::repository::{DiariaEntryRepository, DiariaMetaRepository};
+use crate::util::clock::Clock;
+use crate::util::dialogue_editor::DialogueEditor;
+use crate::util::entry_selector::EntrySelector;
+use crate::util::environment::Environment;
+use crate::util::file_system::FileSystem;
+use crate::util::git_runner::GitRunner;
+use crate::util::password::PasswordService;
+use crate::util::stdout_printer::UserOutput;
+
+mod adapters;
+
+use adapters::{
+    DiariaFsRepository, FsKeyManager, RealDialogueEditor, RealEntrySelector, RealFileSystem,
+    RealGitRunner, RealUserOutput, SystemClock, SystemEnvironment, TerminalPasswordService,
+};
 
 /// The composition root: the single place that decides which concrete
 /// implementation backs each dependency in a production build. Tests wire

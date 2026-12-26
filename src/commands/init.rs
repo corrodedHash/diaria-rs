@@ -13,7 +13,7 @@ use crate::{
 };
 
 #[derive(Debug, Error)]
-pub enum InitError {
+enum InitError {
     #[error("failed to encrypt private key")]
     Encryption,
 }

@@ -14,8 +14,9 @@ single integer format version** in `manifest.toml` — never read from disk as
 free-form parameters. See `src/manifest.rs`.
 
 The full architecture rules and enforcement map live in
-[`ARCHITECTURE.md`](ARCHITECTURE.md). Read it before changing a command,
-dependency, adapter, or format boundary.
+[`ARCHITECTURE.md`](ARCHITECTURE.md); it is the single normative source for
+architecture rules. Read it before changing a command, dependency, adapter, or
+format boundary.
 
 ## Commands you must run
 
@@ -44,76 +45,11 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust **1.96**, edition 2024).
 
 ## Architecture
 
-### Dependency injection (the central pattern)
-
-Every command is a `struct Command { ... Box<dyn Trait> ... }` constructed via
-`Di::xxx()` factory methods. **`src/di.rs` is the only composition root** — the
-single place production code chooses concrete implementations. Tests bypass it
-and pass mocks straight into `Command::new(...)`.
-
-Every side effect goes through an injected port: `FileSystem` (file I/O),
-`Environment` (env vars), `Clock` (wall-clock time), `GitRunner` (process
-spawning), `UserOutput` (stdout/stderr), `DialogueEditor` / `EntrySelector` /
-`PasswordService` (terminal), and the `entry` repository/key-manager traits.
-Real adapters (`Real*`, `System*`, `Terminal*`, `DiariaFsRepository`,
-`FsKeyManager`) may touch the OS; commands may not.
-
-Never call `std::env`, `std::fs`, `std::process`, `chrono::Local::now`,
-`Utc::now`, `std::time::Instant::now`, `rand::*`, or `println!`/`eprintln!`
-directly from command logic — go through the injected trait so tests stay
-deterministic. Crypto key-material generation via
-`crypto::generate_random_bytes` and `version01::generate_keypair` is the
-sanctioned domain exception commands may call; `rand::*` itself is never called
-from commands. The same applies to referencing concrete adapter types from
-command production code, and commands must use repository port methods (e.g.
-`entries_dir()`, `git_sync_configured()`) instead of assembling vault paths.
-
-These rules are linted, not just documented:
-
-- `clippy.toml` + `clippy::disallowed_methods = "deny"` ban common direct
-  fs/env/process/clock/random method paths outside adapters, including
-  fs/path escape hatches (`canonicalize`, `copy`, `rename`, `OpenOptions`,
-  `try_exists`, etc.) and process spawn helpers. This is a best-effort
-  boundary over method paths — aliases or re-exports still rely on review.
-  Adapters carry a narrow `#[allow(clippy::disallowed_methods, reason = "...")]`.
-- `clippy::allow_attributes_without_reason = "deny"` requires every suppression
-  to explain why. Module-level `#![allow(...)]` is forbidden in command
-  production code; put test allowances inside `mod tests`.
-- `tests/architecture.rs` parses command production code with `syn` (excluding
-  `#[cfg(test)]` modules) to reject concrete adapter references and
-  module-level inner attributes, and verifies every registered command has the
-  standard shape, real `#[test]` functions, a `Di::<name>()` factory, and
-  dispatch registration across `src/commands.rs`, `src/di.rs`, `src/main.rs`.
-
-To add or change a command's dependencies:
-
-1. Add the trait field(s) to the command struct.
-2. Add parameters to `Command::new`.
-3. Wire concrete impls in the matching `Di::xxx()` in `src/di.rs`.
-4. If the dependency touches a new side-effecting capability, add a
-   `#[mockall::automock]` port + real adapter in `src/util/` or `src/entry/`
-   (see `ARCHITECTURE.md`).
-
-All mocks are `#[mockall::automock]`-generated.
-
-### Command layout
-
-`src/commands/<name>.rs` — one file per CLI subcommand. Each has:
-
-- `pub struct Command { injected deps }`
-- `impl Command { pub fn new(...) -> Self; pub fn execute(...) -> Result<...> }`
-- A `#[cfg(test)] mod tests` with mock-driven unit tests.
-
-Register a new command in three places:
-
-1. `src/commands.rs` — `mod name;` + `pub use name::Command as CmdName;`
-2. `src/di.rs` — `pub fn name() -> CmdName { ... }`
-3. `src/main.rs` — add a `Commands::Name` variant to the clap `Subcommand` enum
-   and a match arm in `run()`.
-
-`tests/architecture.rs` verifies shape, actual `#[test]` functions, and
-registration completeness across `src/commands.rs`, `src/di.rs`, and
-`src/main.rs` for every registered command.
+`diaria` uses constructor-injected ports with a single production composition
+root in `src/di.rs`. Commands depend only on port traits; concrete adapters
+live in the private `src/di/adapters/` module. See
+[`ARCHITECTURE.md`](ARCHITECTURE.md) for layer responsibilities, invariants,
+enforcement, and how to add commands, ports/adapters, and format versions.
 
 ### CLI (`src/main.rs`)
 
@@ -215,21 +151,16 @@ with `mise run e2e` (builds first, then `pytest`).
 
 ### When adding a command
 
+Follow the command checklist in [`ARCHITECTURE.md`](ARCHITECTURE.md), and:
+
 1. Add unit tests in its `mod tests` (mock-based).
 2. Add an e2e test in `end_to_end/test_<name>.py` using the `vault` fixture.
 3. Run all three gates (fmt+clippy, `cargo test`, `mise run e2e`).
 
 ## Gotchas
 
-- `tests/architecture.rs` runs as part of `cargo test` and fails if command
-  production code names a concrete adapter, adds a module-level `#![allow]`,
-  drops its inline test module or `#[test]` functions, or misses registration
-  in `src/commands.rs`, `src/di.rs`, or `src/main.rs`. Direct method/macro bans
-  are enforced by clippy instead. Fix the design; don't add an exception to the
-  test without a real architecture reason.
 - Every `#[allow(...)]` needs a `reason = "..."` or clippy fails. Prefer
-  refactoring over suppressing; when the suppression is genuine (an adapter's
-  real OS call or a test assertion), keep it narrow.
+  refactoring over suppressing; keep genuine suppressions narrow.
 - Entry filenames use a **local, offset-less** timestamp
   (`%Y-%m-%dT%H:%M:%S.diaria`). Parse as a `NaiveDateTime` then anchor with
   `Local.from_local_datetime(...)` — parsing straight to `DateTime` demands an

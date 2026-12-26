@@ -1,15 +1,23 @@
 use crate::commands::{
     CmdAdd, CmdDump, CmdInit, CmdLoad, CmdRead, CmdStats, CmdStatus, CmdSummarize, CmdSync,
 };
-use crate::entry::key_manager::{DiariaKeyManager, FsKeyManager};
-use crate::entry::repository::{DiariaEntryRepository, DiariaFsRepository, DiariaMetaRepository};
-use crate::util::dialogue_editor::{DialogueEditor, RealDialogueEditor};
-use crate::util::entry_selector::{EntrySelector, RealEntrySelector};
-use crate::util::environment::{Environment, SystemEnvironment};
-use crate::util::file_loader::{FileLoader, RealFileLoader};
-use crate::util::git_runner::{GitRunner, RealGitRunner};
-use crate::util::password::{PasswordService, TerminalPasswordService};
-use crate::util::stdout_printer::{RealUserOutput, UserOutput};
+use crate::entry::key_manager::DiariaKeyManager;
+use crate::entry::repository::{DiariaEntryRepository, DiariaMetaRepository};
+use crate::util::clock::Clock;
+use crate::util::dialogue_editor::DialogueEditor;
+use crate::util::entry_selector::EntrySelector;
+use crate::util::environment::Environment;
+use crate::util::file_system::FileSystem;
+use crate::util::git_runner::GitRunner;
+use crate::util::password::PasswordService;
+use crate::util::stdout_printer::UserOutput;
+
+mod adapters;
+
+use adapters::{
+    DiariaFsRepository, FsKeyManager, RealDialogueEditor, RealEntrySelector, RealFileSystem,
+    RealGitRunner, RealUserOutput, SystemClock, SystemEnvironment, TerminalPasswordService,
+};
 
 /// The composition root: the single place that decides which concrete
 /// implementation backs each dependency in a production build. Tests wire
@@ -18,15 +26,19 @@ pub struct Di;
 
 impl Di {
     fn entry_repo() -> Box<dyn DiariaEntryRepository> {
-        Box::new(DiariaFsRepository::new(Self::user_output()))
+        Box::new(DiariaFsRepository::new(Self::user_output(), Self::clock()))
     }
 
     fn meta_repo() -> Box<dyn DiariaMetaRepository> {
-        Box::new(DiariaFsRepository::new(Self::user_output()))
+        Box::new(DiariaFsRepository::new(Self::user_output(), Self::clock()))
     }
 
     fn environment() -> Box<dyn Environment> {
         Box::new(SystemEnvironment)
+    }
+
+    fn clock() -> Box<dyn Clock> {
+        Box::new(SystemClock)
     }
 
     fn password() -> Box<dyn PasswordService> {
@@ -37,8 +49,8 @@ impl Di {
         Box::new(RealUserOutput)
     }
 
-    fn file_loader() -> Box<dyn FileLoader> {
-        Box::new(RealFileLoader)
+    fn file_system() -> Box<dyn FileSystem> {
+        Box::new(RealFileSystem)
     }
 
     fn dialogue_editor() -> Box<dyn DialogueEditor> {
@@ -61,7 +73,7 @@ impl Di {
         CmdAdd::new(
             Self::entry_repo(),
             Self::key_manager(),
-            Self::file_loader(),
+            Self::file_system(),
             Self::dialogue_editor(),
             Self::user_output(),
         )
@@ -77,7 +89,7 @@ impl Di {
     }
 
     pub fn stats() -> CmdStats {
-        CmdStats::new(Self::entry_repo(), Self::user_output())
+        CmdStats::new(Self::entry_repo(), Self::user_output(), Self::clock())
     }
 
     pub fn status() -> CmdStatus {
@@ -85,11 +97,21 @@ impl Di {
     }
 
     pub fn load() -> CmdLoad {
-        CmdLoad::new(Self::entry_repo(), Self::key_manager(), Self::user_output())
+        CmdLoad::new(
+            Self::entry_repo(),
+            Self::key_manager(),
+            Self::file_system(),
+            Self::user_output(),
+        )
     }
 
     pub fn dump() -> CmdDump {
-        CmdDump::new(Self::entry_repo(), Self::key_manager(), Self::user_output())
+        CmdDump::new(
+            Self::entry_repo(),
+            Self::key_manager(),
+            Self::file_system(),
+            Self::user_output(),
+        )
     }
 
     fn git_runner() -> Box<dyn GitRunner> {
@@ -101,6 +123,11 @@ impl Di {
     }
 
     pub fn summarize() -> CmdSummarize {
-        CmdSummarize::new(Self::entry_repo(), Self::key_manager(), Self::user_output())
+        CmdSummarize::new(
+            Self::entry_repo(),
+            Self::key_manager(),
+            Self::user_output(),
+            Self::clock(),
+        )
     }
 }

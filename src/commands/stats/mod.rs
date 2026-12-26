@@ -1,11 +1,3 @@
-#![allow(
-    clippy::cast_possible_wrap,
-    clippy::as_conversions,
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::indexing_slicing
-)]
-
 mod heatmap;
 mod index;
 mod render;
@@ -13,21 +5,25 @@ mod render;
 use dialoguer::console;
 
 use crate::entry::repository::DiariaEntryRepository;
+use crate::util::clock::Clock;
 use crate::util::stdout_printer::UserOutput;
 
 pub struct Command {
     repository: Box<dyn DiariaEntryRepository>,
     user_output: Box<dyn UserOutput>,
+    clock: Box<dyn Clock>,
 }
 
 impl Command {
     pub fn new(
         repository: Box<dyn DiariaEntryRepository>,
         user_output: Box<dyn UserOutput>,
+        clock: Box<dyn Clock>,
     ) -> Self {
         Self {
             repository,
             user_output,
+            clock,
         }
     }
 
@@ -42,7 +38,7 @@ impl Command {
 
         let heatmap = heatmap::Heatmap::new();
         let built_index = index::build_year_weekday_index(&metadata);
-        let today = chrono::Local::now().date_naive();
+        let today = self.clock.now().date_naive();
         let mut result = String::new();
         for year in earliest_year..=latest_year {
             result += &render::year_block(&built_index, &heatmap, year, today);
@@ -57,8 +53,16 @@ impl Command {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::as_conversions,
+    reason = "tests may unwrap, index, and cast for assertions"
+)]
 mod tests {
     use crate::entry::repository::{EntryMetadata, MockDiariaEntryRepository};
+    use crate::util::clock::MockClock;
     use crate::util::stdout_printer::MockUserOutput;
 
     use chrono::{Datelike as _, NaiveDate, NaiveDateTime, TimeZone, Weekday};
@@ -72,8 +76,7 @@ mod tests {
     use super::Command;
     use super::heatmap::Heatmap;
     use super::index::{
-        MAX_WEEKS, Year, YearWeekdayIndex, build_year_weekday_index, last_used_week,
-        month_week_ranges,
+        CalendarYear, MAX_WEEKS, Year, YearWeekdayIndex, build_year_weekday_index, last_used_week,
     };
     use super::render::{month_header_line, year_block};
 
@@ -136,20 +139,25 @@ mod tests {
             .times(1)
             .return_const(());
 
-        let command = Command::new(Box::new(repo), Box::new(user_output));
+        let mut clock = MockClock::new();
+        clock
+            .expect_now()
+            .returning(|| local_from("2026-06-21T12:00:00"));
+
+        let command = Command::new(Box::new(repo), Box::new(user_output), Box::new(clock));
         command.execute().expect("Failed to execute command");
     }
 
     #[test]
     fn test_month_week_ranges_2019_full_year() {
-        let ranges = month_week_ranges(2019, 52);
+        let ranges = CalendarYear::new(2019).unwrap().month_week_ranges(52);
         assert_eq!(ranges[0], (1, 5), "Jan 2019: weeks 1-5");
         assert_eq!(ranges[11], (49, 52), "Dec 2019: weeks 49-52");
     }
 
     #[test]
     fn test_month_week_ranges_2019_clamped() {
-        let ranges = month_week_ranges(2019, 6);
+        let ranges = CalendarYear::new(2019).unwrap().month_week_ranges(6);
         assert_eq!(ranges[0], (1, 5), "Jan 2019: weeks 1-5");
         assert_eq!(ranges[1], (6, 6), "Feb 2019: week 6 only");
         for entry in ranges.iter().skip(2) {
@@ -159,7 +167,7 @@ mod tests {
 
     #[test]
     fn test_month_header_no_collision_on_partial_year() {
-        let header = month_header_line(2026, 26);
+        let header = month_header_line(&CalendarYear::new(2026).unwrap(), 26);
         assert!(
             !header.contains("JunJul"),
             "month abbreviations must not touch: {header:?}"
@@ -205,7 +213,7 @@ mod tests {
         let counts = built
             .get(&(Year(2024), Weekday::Tue))
             .expect("Dec 31 2024 belongs to calendar year 2024");
-        let last_idx = super::index::n_calendar_weeks(2024) - 1;
+        let last_idx = CalendarYear::new(2024).unwrap().week_count() - 1;
         assert_eq!(
             counts[last_idx], 1,
             "Dec 31 2024 must land in the last week of 2024 (index {last_idx}), not at the start"
@@ -246,7 +254,7 @@ mod tests {
         let counts = built
             .get(&(Year(2025), Weekday::Wed))
             .expect("Dec 31 2025 belongs to calendar year 2025");
-        let last_idx = super::index::n_calendar_weeks(2025) - 1;
+        let last_idx = CalendarYear::new(2025).unwrap().week_count() - 1;
         assert_eq!(
             counts[last_idx], 1,
             "Dec 31 2025 must land in the last week of 2025 (index {last_idx})"
@@ -281,7 +289,7 @@ mod tests {
         let today = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
         let block = year_block(&built, &heatmap, 2026, today);
         let year_header = block.lines().next().expect("year block has a header line");
-        let expected = super::index::n_calendar_weeks(2026) * 3;
+        let expected = CalendarYear::new(2026).unwrap().week_count() * 3;
         assert_eq!(
             year_header.len(),
             expected,
@@ -307,26 +315,26 @@ mod tests {
 
     #[test]
     fn test_cell_belongs_to_year_boundary_days() {
-        use super::index::cell_belongs_to_year;
-        let last = super::index::n_calendar_weeks(2025) - 1;
+        let year = CalendarYear::new(2025).unwrap();
+        let last = year.week_count() - 1;
         assert!(
-            cell_belongs_to_year(2025, last, Weekday::Wed),
+            year.cell_belongs_to_year(last, Weekday::Wed),
             "Dec 31 2025 (Wed) is in 2025"
         );
         assert!(
-            !cell_belongs_to_year(2025, last, Weekday::Thu),
+            !year.cell_belongs_to_year(last, Weekday::Thu),
             "Jan 1 2026 (Thu) is not in 2025"
         );
         assert!(
-            !cell_belongs_to_year(2025, last, Weekday::Sun),
+            !year.cell_belongs_to_year(last, Weekday::Sun),
             "Jan 4 2026 (Sun) is not in 2025"
         );
         assert!(
-            !cell_belongs_to_year(2025, 0, Weekday::Mon),
+            !year.cell_belongs_to_year(0, Weekday::Mon),
             "Dec 30 2024 (Mon) is not in 2025"
         );
         assert!(
-            cell_belongs_to_year(2025, 0, Weekday::Wed),
+            year.cell_belongs_to_year(0, Weekday::Wed),
             "Jan 1 2025 (Wed) is in 2025"
         );
     }
@@ -334,7 +342,42 @@ mod tests {
     #[test]
     fn test_last_used_week_missing_year_is_none() {
         let index: YearWeekdayIndex = std::collections::HashMap::new();
-        assert!(last_used_week(&index, 2030).is_none());
+        let year = CalendarYear::new(2030).unwrap();
+        assert!(last_used_week(&index, &year).is_none());
+    }
+
+    #[test]
+    fn test_calendar_year_53_week_year() {
+        let year = CalendarYear::new(2015).unwrap();
+        assert_eq!(year.week_count(), 53);
+        let last = year.week_count() - 1;
+        assert_eq!(
+            year.cell_date(0, Weekday::Mon),
+            Some(NaiveDate::from_ymd_opt(2014, 12, 29).unwrap())
+        );
+        assert_eq!(
+            year.cell_date(last, Weekday::Thu),
+            Some(NaiveDate::from_ymd_opt(2015, 12, 31).unwrap())
+        );
+    }
+
+    #[test]
+    fn test_calendar_year_long_leap_year_spans_54_weeks() {
+        let year = CalendarYear::new(2012).unwrap();
+        assert_eq!(year.week_count(), 54);
+    }
+
+    #[test]
+    fn test_invalid_year_is_rejected_without_panicking() {
+        assert!(CalendarYear::new(i32::MAX).is_none());
+        assert!(CalendarYear::new(i32::MIN).is_none());
+        let empty_index: YearWeekdayIndex = std::collections::HashMap::new();
+        let heatmap = Heatmap::new();
+        let today = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        assert!(
+            year_block(&empty_index, &heatmap, i32::MAX, today).is_empty(),
+            "invalid years must render as empty rather than panic"
+        );
     }
 
     #[test]

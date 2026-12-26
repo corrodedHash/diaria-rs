@@ -66,131 +66,109 @@ impl Command {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used)]
+#[allow(clippy::expect_used, reason = "test assertions may unwrap/expect")]
 mod tests {
     use std::path::PathBuf;
 
+    use zeroize::Zeroizing;
+
     use crate::{
         entry::{
-            key_manager::FsKeyManager,
-            repository::{MockDiariaEntryRepository, MockDiariaMetaRepository},
+            encode, key_manager::MockDiariaKeyManager, repository::MockDiariaEntryRepository,
+            version01::generate_keypair,
         },
+        manifest::ManifestError,
         util::entry_selector::MockEntrySelector,
-        util::password::MockPasswordService,
         util::stdout_printer::MockUserOutput,
     };
 
     use super::*;
 
-    const CIPHERTEXT: &[u8] = include_bytes!("testdata/entries/2026-06-21T16:50:46.diaria");
-    const SYMKEY: &[u8] = include_bytes!("testdata/key.sym");
-    const PRIVATE_KEY: &[u8] = include_bytes!("testdata/key.key");
-    const PUBLIC_KEY: &[u8] = include_bytes!("testdata/key.pub");
-    const MANIFEST: &[u8] = include_bytes!("testdata/manifest.toml");
     const PLAINTEXT: &str = "Hello";
 
+    fn encrypted_fixture() -> (MockDiariaKeyManager, Vec<u8>) {
+        let (private_key, public_key) = generate_keypair();
+        let salt = [7u8; 32];
+        let encoded = encode(&public_key, PLAINTEXT, &salt).expect("encode");
+        let private_key_bytes = *private_key.as_bytes();
+
+        let mut key_manager = MockDiariaKeyManager::new();
+        key_manager
+            .expect_load_manifest_version()
+            .returning(|| Ok(1));
+        key_manager
+            .expect_load_symmetric_key()
+            .returning(move || Ok(salt));
+        key_manager
+            .expect_load_private_key()
+            .returning(move || Ok(Zeroizing::new(private_key_bytes)));
+        (key_manager, encoded)
+    }
+
     #[test]
-    fn test_longterm() {
+    fn reads_and_decrypts_entry_given_filename() {
+        let (key_manager, encoded) = encrypted_fixture();
         let mut repo = MockDiariaEntryRepository::new();
         repo.expect_read_entry()
-            .returning(|_| Ok(CIPHERTEXT.to_vec()));
+            .withf(|path| path == Path::new("entry.diaria"))
+            .returning(move |_| Ok(encoded.clone()));
 
-        let mut diaria_meta_repo = MockDiariaMetaRepository::new();
-        diaria_meta_repo
-            .expect_fetch_private_key_raw()
-            .returning(|| Ok(PRIVATE_KEY.to_vec()));
-        diaria_meta_repo
-            .expect_fetch_public_key_raw()
-            .returning(|| Ok(PUBLIC_KEY.to_vec()));
-        diaria_meta_repo
-            .expect_fetch_symmetric_key_raw()
-            .returning(|| Ok(SYMKEY.to_vec()));
-        diaria_meta_repo
-            .expect_fetch_manifest_raw()
-            .returning(|| Ok(Some(MANIFEST.to_vec())));
-
-        let mut password_service = MockPasswordService::new();
-        password_service
-            .expect_get_password()
-            .return_const(zeroize::Zeroizing::from("test".to_string()));
-
-        let mut user_output_service = MockUserOutput::new();
-        user_output_service
+        let mut user_output = MockUserOutput::new();
+        user_output
             .expect_print()
             .withf(|text| text == PLAINTEXT)
             .return_const(());
 
         let entry_selector = MockEntrySelector::new();
-        let key_manager = FsKeyManager::new(Box::new(diaria_meta_repo), Box::new(password_service));
         Command::new(
             Box::new(repo),
             Box::new(key_manager),
-            Box::new(user_output_service),
+            Box::new(user_output),
             Box::new(entry_selector),
         )
-        .execute(Some(Path::new("testdata/entry1.diaria")))
-        .expect("Failed to execute command");
+        .execute(Some(Path::new("entry.diaria")))
+        .expect("read should succeed");
     }
 
-    /// A vault with no manifest is a legacy "v0" vault and must be refused
-    /// before any decryption is attempted.
     #[test]
-    fn test_legacy_vault_without_manifest_is_rejected() {
+    fn rejects_legacy_vault_without_manifest() {
         let repo = MockDiariaEntryRepository::new();
 
-        let mut diaria_meta_repo = MockDiariaMetaRepository::new();
-        diaria_meta_repo
-            .expect_fetch_manifest_raw()
-            .returning(|| Ok(None));
+        let mut key_manager = MockDiariaKeyManager::new();
+        key_manager
+            .expect_load_manifest_version()
+            .returning(|| Err(ManifestError::LegacyUnversioned));
 
-        let password_service = MockPasswordService::new();
-        let user_output_service = MockUserOutput::new();
+        let user_output = MockUserOutput::new();
         let entry_selector = MockEntrySelector::new();
 
-        let key_manager = FsKeyManager::new(Box::new(diaria_meta_repo), Box::new(password_service));
-        let result = Command::new(
+        let err = Command::new(
             Box::new(repo),
             Box::new(key_manager),
-            Box::new(user_output_service),
+            Box::new(user_output),
             Box::new(entry_selector),
         )
-        .execute(Some(Path::new("testdata/entry1.diaria")));
-
-        let err = result.expect_err("legacy vault should be rejected");
+        .execute(Some(Path::new("entry.diaria")))
+        .expect_err("legacy vault should be rejected");
         assert!(
-            err.downcast_ref::<crate::manifest::ManifestError>()
-                .is_some_and(|e| matches!(e, crate::manifest::ManifestError::LegacyUnversioned)),
+            err.downcast_ref::<ManifestError>()
+                .is_some_and(|e| matches!(e, ManifestError::LegacyUnversioned)),
             "expected LegacyUnversioned, got: {err}"
         );
     }
 
     #[test]
-    fn test_interactive_selection_with_entries() {
-        let mut repo = MockDiariaEntryRepository::new();
+    fn interactive_selection_reads_selected_entry() {
+        let (key_manager, encoded) = encrypted_fixture();
         let entry_path = PathBuf::from("2026-06-21T16:50:46.diaria");
-        repo.expect_list_entries()
-            .returning(move || vec![entry_path.clone()]);
+
+        let listed = entry_path.clone();
+        let mut repo = MockDiariaEntryRepository::new();
+        repo.expect_list_entries().return_once(move || vec![listed]);
+        let expected = entry_path;
         repo.expect_read_entry()
-            .returning(|_| Ok(CIPHERTEXT.to_vec()));
-
-        let mut diaria_meta_repo = MockDiariaMetaRepository::new();
-        diaria_meta_repo
-            .expect_fetch_private_key_raw()
-            .returning(|| Ok(PRIVATE_KEY.to_vec()));
-        diaria_meta_repo
-            .expect_fetch_public_key_raw()
-            .returning(|| Ok(PUBLIC_KEY.to_vec()));
-        diaria_meta_repo
-            .expect_fetch_symmetric_key_raw()
-            .returning(|| Ok(SYMKEY.to_vec()));
-        diaria_meta_repo
-            .expect_fetch_manifest_raw()
-            .returning(|| Ok(Some(MANIFEST.to_vec())));
-
-        let mut password_service = MockPasswordService::new();
-        password_service
-            .expect_get_password()
-            .return_const(zeroize::Zeroizing::from("test".to_string()));
+            .withf(move |path| path == expected.as_path())
+            .returning(move |_| Ok(encoded.clone()));
 
         let mut user_output_service = MockUserOutput::new();
         user_output_service
@@ -201,7 +179,6 @@ mod tests {
         let mut entry_selector = MockEntrySelector::new();
         entry_selector.expect_select().returning(|_| Ok(0));
 
-        let key_manager = FsKeyManager::new(Box::new(diaria_meta_repo), Box::new(password_service));
         Command::new(
             Box::new(repo),
             Box::new(key_manager),
@@ -209,20 +186,19 @@ mod tests {
             Box::new(entry_selector),
         )
         .execute(None)
-        .expect("Failed to execute command");
+        .expect("read should succeed");
     }
 
     #[test]
-    fn test_interactive_selection_empty_entries() {
-        let mut repo_with_list = MockDiariaEntryRepository::new();
-        repo_with_list.expect_list_entries().returning(Vec::new);
+    fn interactive_selection_empty_entries_prints_message() {
+        let mut repo = MockDiariaEntryRepository::new();
+        repo.expect_list_entries().returning(Vec::new);
 
-        let mut diaria_meta_repo = MockDiariaMetaRepository::new();
-        diaria_meta_repo
-            .expect_fetch_manifest_raw()
-            .returning(|| Ok(Some(MANIFEST.to_vec())));
+        let mut key_manager = MockDiariaKeyManager::new();
+        key_manager
+            .expect_load_manifest_version()
+            .returning(|| Ok(1));
 
-        let password_service = MockPasswordService::new();
         let entry_selector = MockEntrySelector::new();
 
         let mut user_output_service = MockUserOutput::new();
@@ -231,14 +207,13 @@ mod tests {
             .withf(|text| text == "No entries found")
             .return_const(());
 
-        let key_manager = FsKeyManager::new(Box::new(diaria_meta_repo), Box::new(password_service));
         Command::new(
-            Box::new(repo_with_list),
+            Box::new(repo),
             Box::new(key_manager),
             Box::new(user_output_service),
             Box::new(entry_selector),
         )
         .execute(None)
-        .expect("Failed to execute command");
+        .expect("read should succeed");
     }
 }

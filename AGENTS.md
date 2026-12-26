@@ -13,6 +13,11 @@ The crypto stack (KDF, AEAD, key algorithm, on-disk layout) is **implied by a
 single integer format version** in `manifest.toml` — never read from disk as
 free-form parameters. See `src/manifest.rs`.
 
+The full architecture rules and enforcement map live in
+[`ARCHITECTURE.md`](ARCHITECTURE.md); it is the single normative source for
+architecture rules. Read it before changing a command, dependency, adapter, or
+format boundary.
+
 ## Commands you must run
 
 CI runs these; they must all pass before any change is merged.
@@ -40,38 +45,11 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust **1.96**, edition 2024).
 
 ## Architecture
 
-### Dependency injection (the central pattern)
-
-Every command is a `struct Command { ... Box<dyn Trait> ... }` constructed via
-`Di::xxx()` factory methods. **`src/di.rs` is the only composition root** — the
-single place production code chooses concrete implementations. Tests bypass it
-and pass mocks straight into `Command::new(...)`.
-
-To add or change a command's dependencies:
-
-1. Add the trait field(s) to the command struct.
-2. Add parameters to `Command::new`.
-3. Wire concrete impls in the matching `Di::xxx()` in `src/di.rs`.
-
-Never call `std::env`, `std::fs`, or `println!` directly from command logic — go
-through the injected trait so tests stay deterministic.
-
-All mocks are `#[mockall::automock]`-generated.
-
-### Command layout
-
-`src/commands/<name>.rs` — one file per CLI subcommand. Each has:
-
-- `pub struct Command { injected deps }`
-- `impl Command { pub fn new(...) -> Self; pub fn execute(...) -> Result<...> }`
-- A `#[cfg(test)] mod tests` with mock-driven unit tests.
-
-Register a new command in three places:
-
-1. `src/commands.rs` — `mod name;` + `pub use name::Command as CmdName;`
-2. `src/di.rs` — `pub fn name() -> CmdName { ... }`
-3. `src/main.rs` — add a `Commands::Name` variant to the clap `Subcommand` enum
-   and a match arm in `run()`.
+`diaria` uses constructor-injected ports with a single production composition
+root in `src/di.rs`. Commands depend only on port traits; concrete adapters
+live in the private `src/di/adapters/` module. See
+[`ARCHITECTURE.md`](ARCHITECTURE.md) for layer responsibilities, invariants,
+enforcement, and how to add commands, ports/adapters, and format versions.
 
 ### CLI (`src/main.rs`)
 
@@ -95,8 +73,10 @@ Resolved via `xdg::BaseDirectories::with_prefix("diaria")` →
 <base>/entries/        # *.diaria entry files, optionally a git repo for sync
 ```
 
-`DiariaMetaRepository` owns key/manifest I/O; `DiariaEntryRepository` owns
-entry listing/reading/writing. `DiariaFsRepository` implements both.
+`DiariaMetaRepository` owns key/manifest I/O and vault-level layout queries
+(`entries_dir()` and `git_sync_configured()`); `DiariaEntryRepository` owns
+entry listing/reading/writing. `DiariaFsRepository` implements both and is the
+only place that knows these paths.
 
 ### Entry format
 
@@ -160,7 +140,7 @@ with `mise run e2e` (builds first, then `pytest`).
   `diaria init`-ed vault under `tmp_path` with `DIARIA_PASSWORD=password`).
   **Reuse `vault`/`diaria` fixtures**; only build env dicts by hand for
   legacy/uninitialized scenarios.
-- The password env var is `DIARIA_PASSWORD` (`src/password.rs::PASSWORD_ENV`).
+- The password env var is `DIARIA_PASSWORD` (`src/util/password.rs::PASSWORD_ENV`).
   Set it in the env dict you pass to `subprocess.run` to avoid TTY prompts.
 - Two committed example vaults: `entry_data/` (legacy v0, no manifest — must be
   refused) and `entry_data_v1/` (v1, manifest present — must decode). Use these
@@ -171,12 +151,16 @@ with `mise run e2e` (builds first, then `pytest`).
 
 ### When adding a command
 
+Follow the command checklist in [`ARCHITECTURE.md`](ARCHITECTURE.md), and:
+
 1. Add unit tests in its `mod tests` (mock-based).
 2. Add an e2e test in `end_to_end/test_<name>.py` using the `vault` fixture.
 3. Run all three gates (fmt+clippy, `cargo test`, `mise run e2e`).
 
 ## Gotchas
 
+- Every `#[allow(...)]` needs a `reason = "..."` or clippy fails. Prefer
+  refactoring over suppressing; keep genuine suppressions narrow.
 - Entry filenames use a **local, offset-less** timestamp
   (`%Y-%m-%dT%H:%M:%S.diaria`). Parse as a `NaiveDateTime` then anchor with
   `Local.from_local_datetime(...)` — parsing straight to `DateTime` demands an

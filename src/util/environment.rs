@@ -12,12 +12,3 @@ pub trait Environment {
     /// unset or not valid Unicode.
     fn get(&self, key: &str) -> Option<String>;
 }
-
-/// The real environment, backed by [`std::env::var`].
-pub struct SystemEnvironment;
-
-impl Environment for SystemEnvironment {
-    fn get(&self, key: &str) -> Option<String> {
-        std::env::var(key).ok()
-    }
-}

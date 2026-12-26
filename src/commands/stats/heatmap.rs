@@ -14,6 +14,11 @@ pub struct Heatmap {
 }
 
 impl Heatmap {
+    #[allow(
+        clippy::expect_used,
+        clippy::as_conversions,
+        reason = "hardcoded gradient bounds are valid and display-only float math is intentional"
+    )]
     pub fn new() -> Self {
         let gradient = colorgrad::GradientBuilder::new()
             .colors(&[
@@ -28,6 +33,10 @@ impl Heatmap {
         Self { gradient }
     }
 
+    #[allow(
+        clippy::as_conversions,
+        reason = "display-only heatmap intensity is converted to float for gradient lookup"
+    )]
     pub fn cell(&self, count: u32) -> Option<(console::Color, console::Color, String)> {
         if count == 0 {
             return None;
@@ -72,12 +81,11 @@ fn michelson_contrast(color_1: &colorgrad::Color, color_2: &colorgrad::Color) ->
 }
 
 fn pick_foreground(background: &colorgrad::Color) -> console::Color {
-    let candidates = [Color::new(0., 0., 0., 1.), Color::new(1., 1., 1., 1.)];
-    let chosen = candidates
-        .iter()
-        .max_by(|x, y| {
-            michelson_contrast(x, background).total_cmp(&michelson_contrast(y, background))
-        })
-        .expect("non-empty candidate set");
-    to_console_color(chosen)
+    let black = Color::new(0., 0., 0., 1.);
+    let white = Color::new(1., 1., 1., 1.);
+    if michelson_contrast(&white, background) >= michelson_contrast(&black, background) {
+        to_console_color(&white)
+    } else {
+        to_console_color(&black)
+    }
 }

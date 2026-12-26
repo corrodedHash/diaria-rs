@@ -31,7 +31,10 @@ impl Manifest {
         }
     }
 
-    #[allow(clippy::expect_used)]
+    #[allow(
+        clippy::expect_used,
+        reason = "one-field manifest serialization is infallible"
+    )]
     pub fn to_toml(self) -> String {
         // Serializing a one-field struct to a documented format cannot fail.
         toml::to_string(&self).expect("manifest serialization is infallible")
@@ -74,7 +77,7 @@ pub enum ManifestError {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used)]
+#[allow(clippy::expect_used, reason = "test assertions may unwrap/expect")]
 mod tests {
     use super::*;
 

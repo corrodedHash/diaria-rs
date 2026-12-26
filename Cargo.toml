@@ -67,6 +67,8 @@ indexing_slicing = "deny"
 as_conversions = "deny"
 shadow_reuse = "deny"
 shadow_unrelated = "deny"
+allow_attributes_without_reason = "deny"
+disallowed_methods = "deny"
 
 [profile.release]
 # Strip symbols from release binaries — smaller artifacts, cross-target safe.

@@ -7,94 +7,144 @@ use crate::entry::repository::EntryMetadata;
 pub const MAX_WEEKS: usize = 60;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Year(pub u32);
+pub struct Year(pub i32);
 
-pub type YearWeekdayIndex = HashMap<(Year, chrono::Weekday), [u32; MAX_WEEKS]>;
+pub type YearWeekdayIndex = HashMap<(Year, Weekday), [u32; MAX_WEEKS]>;
 
-fn iso_week_monday(date: NaiveDate) -> NaiveDate {
-    let iso = date.iso_week();
-    NaiveDate::from_isoywd_opt(iso.year(), iso.week(), Weekday::Mon)
-        .expect("ISO week Monday always exists")
+pub struct CalendarYear {
+    year: i32,
+    first_week_monday: NaiveDate,
+    week_count: usize,
 }
 
-fn first_week_monday(year: i32) -> NaiveDate {
-    iso_week_monday(NaiveDate::from_ymd_opt(year, 1, 1).expect("Jan 1 always exists"))
-}
-
-pub fn n_calendar_weeks(year: i32) -> usize {
-    let first = first_week_monday(year);
-    let last =
-        iso_week_monday(NaiveDate::from_ymd_opt(year, 12, 31).expect("Dec 31 always exists"));
-    (last - first).num_days() as usize / 7 + 1
-}
-
-fn calendar_week_index(date: NaiveDate) -> (i32, usize) {
-    let cy = date.year();
-    let first = first_week_monday(cy);
-    let week_monday = iso_week_monday(date);
-    let idx = (week_monday - first).num_days() as usize / 7;
-    (cy, idx)
-}
-
-pub fn cell_date(year: i32, week_idx: usize, weekday: Weekday) -> NaiveDate {
-    let first = first_week_monday(year);
-    let offset = i64::from(weekday.number_from_monday() - 1);
-    first + Duration::days(week_idx as i64 * 7 + offset)
-}
-
-pub fn cell_belongs_to_year(year: i32, week_idx: usize, weekday: Weekday) -> bool {
-    cell_date(year, week_idx, weekday).year() == year
-}
-
-pub fn month_week_ranges(year: i32, n_weeks: u32) -> [(u32, u32); 12] {
-    let mut ranges = [(u32::MAX, 0u32); 12];
-    let first = first_week_monday(year);
-    for week_idx in 0..n_weeks {
-        let monday = first + Duration::days(i64::from(week_idx) * 7);
-        let thursday = monday + Duration::days(3);
-        if thursday.year() != year {
-            continue;
+impl CalendarYear {
+    pub fn new(year: i32) -> Option<Self> {
+        let first_day = NaiveDate::from_ymd_opt(year, 1, 1)?;
+        let last_day = NaiveDate::from_ymd_opt(year, 12, 31)?;
+        let first_week_monday = Self::iso_week_monday(first_day)?;
+        let last_week_monday = Self::iso_week_monday(last_day)?;
+        let span_weeks = usize::try_from(
+            (last_week_monday - first_week_monday)
+                .num_days()
+                .checked_div(7)?,
+        )
+        .ok()?;
+        let week_count = span_weeks.checked_add(1)?;
+        if week_count > MAX_WEEKS {
+            return None;
         }
-        let month = thursday.month0() as usize;
-        let w = week_idx + 1;
-        if w < ranges[month].0 {
-            ranges[month].0 = w;
-        }
-        if w > ranges[month].1 {
-            ranges[month].1 = w;
-        }
+        Some(Self {
+            year,
+            first_week_monday,
+            week_count,
+        })
     }
-    ranges
+
+    pub const fn year(&self) -> i32 {
+        self.year
+    }
+
+    pub const fn week_count(&self) -> usize {
+        self.week_count
+    }
+
+    fn week_monday(&self, week_idx: usize) -> Option<NaiveDate> {
+        let week_offset = i64::try_from(week_idx).ok()?.checked_mul(7)?;
+        let delta = Duration::try_days(week_offset)?;
+        self.first_week_monday.checked_add_signed(delta)
+    }
+
+    pub fn cell_date(&self, week_idx: usize, weekday: Weekday) -> Option<NaiveDate> {
+        let weekday_offset = i64::from(weekday.number_from_monday() - 1);
+        let week_offset = i64::try_from(week_idx).ok()?.checked_mul(7)?;
+        let day_offset = week_offset.checked_add(weekday_offset)?;
+        let delta = Duration::try_days(day_offset)?;
+        self.first_week_monday.checked_add_signed(delta)
+    }
+
+    pub fn cell_belongs_to_year(&self, week_idx: usize, weekday: Weekday) -> bool {
+        self.cell_date(week_idx, weekday)
+            .is_some_and(|date| date.year() == self.year)
+    }
+
+    fn iso_week_monday(date: NaiveDate) -> Option<NaiveDate> {
+        let days_since_monday = i64::from(date.weekday().num_days_from_monday());
+        let delta = Duration::try_days(days_since_monday)?;
+        date.checked_sub_signed(delta)
+    }
+
+    pub fn week_index_for_date(&self, date: NaiveDate) -> Option<usize> {
+        let week_monday = Self::iso_week_monday(date)?;
+        let idx = usize::try_from(
+            (week_monday - self.first_week_monday)
+                .num_days()
+                .checked_div(7)?,
+        )
+        .ok()?;
+        (idx < self.week_count).then_some(idx)
+    }
+
+    pub fn month_week_ranges(&self, n_weeks: usize) -> [(usize, usize); 12] {
+        let mut ranges = [(usize::MAX, 0usize); 12];
+        let Some(three_days) = Duration::try_days(3) else {
+            return ranges;
+        };
+        for week_idx in 0..n_weeks.min(self.week_count) {
+            let Some(monday) = self.week_monday(week_idx) else {
+                continue;
+            };
+            let Some(thursday) = monday.checked_add_signed(three_days) else {
+                continue;
+            };
+            if thursday.year() != self.year {
+                continue;
+            }
+            let Ok(month) = usize::try_from(thursday.month0()) else {
+                continue;
+            };
+            let Some(week) = week_idx.checked_add(1) else {
+                continue;
+            };
+            if let Some(range) = ranges.get_mut(month) {
+                range.0 = range.0.min(week);
+                range.1 = range.1.max(week);
+            }
+        }
+        ranges
+    }
+}
+
+pub fn calendar_week_index(date: NaiveDate) -> Option<(CalendarYear, usize)> {
+    let calendar_year = CalendarYear::new(date.year())?;
+    let week = calendar_year.week_index_for_date(date)?;
+    Some((calendar_year, week))
 }
 
 pub fn build_year_weekday_index(metadata: &[EntryMetadata]) -> YearWeekdayIndex {
     let mut index: YearWeekdayIndex = HashMap::new();
     for entry in metadata {
-        let (year, week) = calendar_week_index(entry.timestamp.date_naive());
+        let Some((calendar_year, week)) = calendar_week_index(entry.timestamp.date_naive()) else {
+            continue;
+        };
         let weekday = entry.timestamp.weekday();
         let slot = index
-            .entry((Year(year as u32), weekday))
+            .entry((Year(calendar_year.year()), weekday))
             .or_insert([0; MAX_WEEKS]);
-        slot[week] += u32::try_from(entry.size.div_ceil(1024)).unwrap_or(u32::MAX);
+        let size_kb =
+            u32::try_from(entry.size.div_ceil(1024).min(u64::from(u32::MAX))).unwrap_or(u32::MAX);
+        if let Some(cell) = slot.get_mut(week) {
+            *cell = cell.saturating_add(size_kb);
+        }
     }
     index
 }
 
-pub fn last_used_week(index: &YearWeekdayIndex, year: i32) -> Option<usize> {
-    let n_weeks = n_calendar_weeks(year);
-    let weekdays = [
-        Weekday::Mon,
-        Weekday::Tue,
-        Weekday::Wed,
-        Weekday::Thu,
-        Weekday::Fri,
-        Weekday::Sat,
-        Weekday::Sun,
-    ];
-    for idx in (0..n_weeks).rev() {
-        for weekday in &weekdays {
-            if let Some(line) = index.get(&(Year(year as u32), *weekday))
-                && line[idx] > 0
+pub fn last_used_week(index: &YearWeekdayIndex, calendar_year: &CalendarYear) -> Option<usize> {
+    let year_key = Year(calendar_year.year());
+    for idx in (0..calendar_year.week_count()).rev() {
+        for weekday in &WEEKDAY_LIST {
+            if let Some(line) = index.get(&(year_key, *weekday))
+                && line.get(idx).is_some_and(|&value| value > 0)
             {
                 return Some(idx + 1);
             }

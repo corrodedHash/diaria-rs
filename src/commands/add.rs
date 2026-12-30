@@ -58,10 +58,10 @@ impl Command {
     }
 
     pub fn execute(&self, path: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
-        self.key_manager.load_manifest_version()?;
+        let version = self.key_manager.load_manifest_version()?;
 
         let symmetric_key = self.key_manager.load_symmetric_key()?;
-        let public_key = self.key_manager.load_public_key()?;
+        let public_key = self.key_manager.load_public_key(version)?;
 
         let input: Zeroizing<String> = if let Some(p) = path {
             self.file_system.read_to_string(p)?
@@ -122,10 +122,11 @@ mod tests {
     #![allow(clippy::expect_used, clippy::panic, reason = "tests may panic/unwrap")]
 
     use super::*;
+    use crate::entry::PublicKey;
     use crate::entry::key_manager::MockDiariaKeyManager;
     use crate::entry::repository::MockDiariaEntryRepository;
     use crate::entry::version01::generate_keypair;
-    use crate::manifest::ManifestError;
+    use crate::manifest::{ManifestError, VaultVersion};
     use crate::util::dialogue_editor::MockDialogueEditor;
     use crate::util::file_system::MockFileSystem;
     use crate::util::stdout_printer::MockUserOutput;
@@ -158,7 +159,7 @@ mod tests {
         let mut key_manager = MockDiariaKeyManager::new();
         key_manager
             .expect_load_manifest_version()
-            .returning(|| Ok(1));
+            .returning(|| Ok(VaultVersion::V1));
         // Keys are loaded *before* input, so they must be set up even for the
         // empty-entry path (which rejects after input is gathered).
         key_manager
@@ -167,7 +168,7 @@ mod tests {
         let (_, pk) = generate_keypair();
         key_manager
             .expect_load_public_key()
-            .returning(move || Ok(pk));
+            .returning(move |_| Ok(PublicKey::V1(pk)));
 
         let mut file_system = MockFileSystem::new();
         file_system
@@ -229,14 +230,14 @@ mod tests {
         let mut key_manager = MockDiariaKeyManager::new();
         key_manager
             .expect_load_manifest_version()
-            .returning(|| Ok(1));
+            .returning(|| Ok(VaultVersion::V1));
         key_manager
             .expect_load_symmetric_key()
             .returning(|| Ok([0u8; 32]));
         let (_, pk) = generate_keypair();
         key_manager
             .expect_load_public_key()
-            .returning(move || Ok(pk));
+            .returning(move |_| Ok(PublicKey::V1(pk)));
 
         let mut file_system = MockFileSystem::new();
         file_system

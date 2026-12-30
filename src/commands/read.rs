@@ -27,7 +27,7 @@ impl Command {
     }
 
     pub fn execute(&self, filename: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
-        self.key_manager.load_manifest_version()?;
+        let version = self.key_manager.load_manifest_version()?;
 
         let entry_path = if let Some(f) = filename {
             f.to_path_buf()
@@ -39,9 +39,9 @@ impl Command {
         };
 
         let salt = self.key_manager.load_symmetric_key()?;
-        let private_key = self.key_manager.load_private_key()?;
+        let private_keys = self.key_manager.load_private_keys(version)?;
         let data = self.repository.read_entry(&entry_path)?;
-        let plaintext = decode(&private_key, &data, &salt)?;
+        let plaintext = decode(&private_keys, &data, &salt)?;
         self.user_output.print(&plaintext);
         Ok(())
     }
@@ -74,8 +74,8 @@ mod tests {
 
     use crate::{
         entry::{
-            encode, key_manager::MockDiariaKeyManager, repository::MockDiariaEntryRepository,
-            version01::generate_keypair,
+            PrivateKeys, PublicKey, encode, key_manager::MockDiariaKeyManager,
+            repository::MockDiariaEntryRepository, version01::generate_keypair,
         },
         manifest::ManifestError,
         util::entry_selector::MockEntrySelector,
@@ -89,19 +89,19 @@ mod tests {
     fn encrypted_fixture() -> (MockDiariaKeyManager, Vec<u8>) {
         let (private_key, public_key) = generate_keypair();
         let salt = [7u8; 32];
-        let encoded = encode(&public_key, PLAINTEXT, &salt).expect("encode");
+        let encoded = encode(&PublicKey::V1(public_key), PLAINTEXT, &salt).expect("encode");
         let private_key_bytes = *private_key.as_bytes();
 
         let mut key_manager = MockDiariaKeyManager::new();
         key_manager
             .expect_load_manifest_version()
-            .returning(|| Ok(1));
+            .returning(|| Ok(crate::manifest::VaultVersion::V1));
         key_manager
             .expect_load_symmetric_key()
             .returning(move || Ok(salt));
         key_manager
-            .expect_load_private_key()
-            .returning(move || Ok(Zeroizing::new(private_key_bytes)));
+            .expect_load_private_keys()
+            .returning(move |_| Ok(PrivateKeys::V1(Zeroizing::new(private_key_bytes))));
         (key_manager, encoded)
     }
 
@@ -197,7 +197,7 @@ mod tests {
         let mut key_manager = MockDiariaKeyManager::new();
         key_manager
             .expect_load_manifest_version()
-            .returning(|| Ok(1));
+            .returning(|| Ok(crate::manifest::VaultVersion::V1));
 
         let entry_selector = MockEntrySelector::new();
 

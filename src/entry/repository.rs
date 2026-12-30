@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use crate::manifest::VaultVersion;
+
 pub struct EntryMetadata {
     pub timestamp: chrono::DateTime<chrono::Local>,
     pub size: u64,
@@ -22,13 +24,29 @@ pub trait DiariaMetaRepository {
     fn get_base_dir(&self) -> PathBuf;
     fn entries_dir(&self) -> PathBuf;
 
-    fn store_private_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
-    fn store_public_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
+    fn store_private_key_raw(
+        &self,
+        version: VaultVersion,
+        key: &[u8],
+    ) -> Result<(), Box<dyn std::error::Error>>;
+    fn store_public_key_raw(
+        &self,
+        version: VaultVersion,
+        key: &[u8],
+    ) -> Result<(), Box<dyn std::error::Error>>;
     fn store_symmetric_key_raw(&self, key: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
     fn store_manifest_raw(&self, manifest: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
 
-    fn fetch_private_key_raw(&self) -> Result<Vec<u8>, Box<dyn std::error::Error>>;
-    fn fetch_public_key_raw(&self) -> Result<Vec<u8>, Box<dyn std::error::Error>>;
+    fn fetch_private_key_raw(
+        &self,
+        version: VaultVersion,
+    ) -> Result<Vec<u8>, Box<dyn std::error::Error>>;
+    fn fetch_public_key_raw(
+        &self,
+        version: VaultVersion,
+    ) -> Result<Vec<u8>, Box<dyn std::error::Error>>;
+    /// Read the original v1 private key, or `None` for a vault created at v2.
+    fn fetch_legacy_private_key_raw(&self) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>>;
     fn fetch_symmetric_key_raw(&self) -> Result<Vec<u8>, Box<dyn std::error::Error>>;
     /// Read the raw `manifest.toml` bytes, or `None` if the vault has no
     /// manifest (a legacy, unversioned "v0" vault).

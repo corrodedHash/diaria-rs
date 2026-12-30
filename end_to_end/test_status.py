@@ -16,12 +16,13 @@ def _status(diaria: Path, env: dict[str, str]) -> str:
 
 
 def test_status_initialized_vault(diaria: Path, vault: Vault):
-    """An initialized vault reports setup, all keys found, version 1, no entries,
+    """An initialized vault reports setup, all keys found, version 2, no entries,
     and no git sync yet."""
     out = _status(diaria, vault.env)
     assert str(vault.dir) in out
     assert str(vault.entries) in out
-    assert "Vault format version: 1" in out
+    assert "Vault format version: 2" in out
+    assert "Migration:" not in out
     assert "Setup: initialized" in out
     assert "private key:   found" in out
     assert "public key:    found" in out

@@ -27,16 +27,16 @@ impl Command {
     }
 
     pub fn execute(&self, directory: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
-        self.key_manager.load_manifest_version()?;
+        let version = self.key_manager.load_manifest_version()?;
 
         let symmetric_key = self.key_manager.load_symmetric_key()?;
         let output_dir = directory.unwrap_or_else(|| PathBuf::from("./dump"));
         self.file_system.create_dir_all(&output_dir)?;
 
-        let private_key = self.key_manager.load_private_key()?;
+        let private_keys = self.key_manager.load_private_keys(version)?;
         for path in self.repository.list_entries() {
             let data = self.repository.read_entry(&path)?;
-            let plaintext = decode(&private_key, &data, &symmetric_key)?;
+            let plaintext = decode(&private_keys, &data, &symmetric_key)?;
             let stem = path
                 .file_stem()
                 .ok_or_else(|| format!("entry path {} has no file stem", path.display()))?;
@@ -54,10 +54,10 @@ mod tests {
     #![allow(clippy::expect_used, reason = "test assertions may unwrap/expect")]
 
     use super::*;
-    use crate::entry::encode;
     use crate::entry::key_manager::MockDiariaKeyManager;
     use crate::entry::repository::MockDiariaEntryRepository;
     use crate::entry::version01::generate_keypair;
+    use crate::entry::{PrivateKeys, PublicKey, encode};
     use crate::util::file_system::MockFileSystem;
     use crate::util::stdout_printer::MockUserOutput;
     use std::path::Path;
@@ -67,19 +67,19 @@ mod tests {
     fn decrypts_entries_to_output_directory() {
         let (private_key, public_key) = generate_keypair();
         let salt = [7u8; 32];
-        let encoded = encode(&public_key, "hello", &salt).expect("encode");
+        let encoded = encode(&PublicKey::V1(public_key), "hello", &salt).expect("encode");
         let private_key_bytes = *private_key.as_bytes();
 
         let mut key_manager = MockDiariaKeyManager::new();
         key_manager
             .expect_load_manifest_version()
-            .returning(|| Ok(1));
+            .returning(|| Ok(crate::manifest::VaultVersion::V1));
         key_manager
             .expect_load_symmetric_key()
             .returning(move || Ok(salt));
         key_manager
-            .expect_load_private_key()
-            .returning(move || Ok(Zeroizing::new(private_key_bytes)));
+            .expect_load_private_keys()
+            .returning(move |_| Ok(PrivateKeys::V1(Zeroizing::new(private_key_bytes))));
 
         let mut repository = MockDiariaEntryRepository::new();
         repository

@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.0.0](https://github.com/corrodedHash/diaria-rs/compare/v1.3.0...v2.0.0) (2026-12-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* vault format is now v2 (HPKE/X-Wing); v1 vaults must run `diaria migrate`.
+
+### Features
+
+* add post-quantum HPKE v2 entry format ([d79e5ff](https://github.com/corrodedHash/diaria-rs/commit/d79e5ff8d8c87410a7c13a9275b4124454fbcd38))
+
 ## [1.3.0](https://github.com/corrodedHash/diaria-rs/compare/v1.2.1...v1.3.0) (2026-07-21)
 
 
